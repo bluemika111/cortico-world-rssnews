@@ -41,7 +41,7 @@
         "description": "Subscribe to any number of RSS / Atom feeds; each feed decides its own interval, clock times, timeout, and how many new items to hand over at once. New items arrive as events, and she can pull or search the feeds on demand."
       }
     },
-    "tags": [],
+    "tags": ["internet"],
     "describe": "describe.json"
   },
   "files": [
