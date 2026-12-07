@@ -70,13 +70,29 @@ export function localTimeParts(at: number | Date, timezone: string): { dateKey: 
   };
 }
 
+/** 连续失败到这个数就开始降频；再往上到停用阈值直接停。 */
+export const THROTTLE_AFTER_FAILURES = 5;
+/** 降频后的最小间隔（分钟），再短也不该把源站打爆。 */
+export const THROTTLE_MIN_MINUTES = 60;
+
+/**
+ * 实际用的拉取间隔：连续失败达到阈值后拉长到 4 倍（且不少于 60 分钟）。
+ * 只在拉取判断和「下次时间」里用，不改用户填的那个值。
+ */
+export function effectiveIntervalMinutes(feed: FeedRecord): number {
+  if (feed.intervalMinutes <= 0) return 0;
+  if (feed.consecutiveFailures < THROTTLE_AFTER_FAILURES) return feed.intervalMinutes;
+  return Math.max(THROTTLE_MIN_MINUTES, feed.intervalMinutes * 4);
+}
+
 /** 现在该不该拉这个源。 */
 export function dueReason(feed: FeedRecord, nowMs: number, timezone: string): DueReason | null {
   if (!feed.enabled) return null;
-  if (feed.intervalMinutes > 0) {
+  const interval = effectiveIntervalMinutes(feed);
+  if (interval > 0) {
     const last = feed.lastAttemptAt ? Date.parse(feed.lastAttemptAt) : Number.NaN;
     if (!Number.isFinite(last)) return 'interval';
-    if (nowMs - last >= feed.intervalMinutes * 60_000) return 'interval';
+    if (nowMs - last >= interval * 60_000) return 'interval';
   }
   if (feed.scheduleTimes.length) {
     const { dateKey, hhmm } = localTimeParts(nowMs, timezone);
@@ -91,9 +107,10 @@ export function dueReason(feed: FeedRecord, nowMs: number, timezone: string): Du
  */
 export function nextRunAt(feed: FeedRecord, nowMs: number, timezone: string): number | null {
   const candidates: number[] = [];
-  if (feed.intervalMinutes > 0) {
+  const interval = effectiveIntervalMinutes(feed);
+  if (interval > 0) {
     const last = feed.lastAttemptAt ? Date.parse(feed.lastAttemptAt) : Number.NaN;
-    candidates.push(Number.isFinite(last) ? last + feed.intervalMinutes * 60_000 : nowMs);
+    candidates.push(Number.isFinite(last) ? last + interval * 60_000 : nowMs);
   }
   if (feed.scheduleTimes.length) {
     const wanted = new Set(feed.scheduleTimes);

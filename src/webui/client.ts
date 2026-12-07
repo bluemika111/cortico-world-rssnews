@@ -52,6 +52,29 @@ interface MessagesState {
   rows: MessageRow[];
 }
 
+type FilterMode = 'off' | 'allow' | 'deny';
+
+interface KeywordFeed {
+  id: string;
+  title: string;
+  enabled: boolean;
+  filterMode: FilterMode;
+  filterKeywords: string[];
+  /** 服务端拼好的一句话，例如「只要含 英伟达、芯片」。 */
+  summary: string;
+}
+
+interface KeywordsState {
+  feeds: KeywordFeed[];
+}
+
+interface KeywordResult {
+  id: string;
+  filterMode: FilterMode;
+  filterKeywords: string[];
+  summary: string;
+}
+
 interface ProbeResult {
   ok: boolean;
   error?: string;
@@ -138,6 +161,24 @@ const zh = {
     link: '原文链接',
     emptyBody: '这条消息没有正文，只有标题。',
   },
+  keywords: {
+    title: 'RSS/Atom 源关键词设置',
+    desc: '给每个源一个白名单或黑名单：白名单只推含关键词的，黑名单跳过含关键词的。同一个源只能二选一，关键词用逗号分隔。',
+    refresh: '刷新',
+    empty: '还没有订阅源。先去「Rss/Atom 管理」加一个。',
+    colFeed: '源',
+    colMode: '方式',
+    colKeywords: '关键词',
+    colActions: '操作',
+    modeOff: '不过滤',
+    modeAllow: '白名单：只要含',
+    modeDeny: '黑名单：跳过含',
+    placeholder: '英伟达, 芯片, 裁员',
+    save: '保存',
+    saved: '已保存',
+    hint: '关键词分别匹配标题、摘要与正文，不区分大小写；被过滤掉的消息记为已读、不进存档。rss_index 不受这里限制。',
+    disabledSuffix: '（已停用）',
+  },
 };
 
 const en: typeof zh = {
@@ -214,6 +255,24 @@ const en: typeof zh = {
     failed: 'Failed',
     link: 'Source link',
     emptyBody: 'This item has no body, only a title.',
+  },
+  keywords: {
+    title: 'Feed keyword filters',
+    desc: 'Give each feed an allow or deny list: allow keeps only matching items, deny skips matching ones. One mode per feed; separate keywords with commas.',
+    refresh: 'Refresh',
+    empty: 'No feed yet. Add one in "RSS / Atom feeds" first.',
+    colFeed: 'Feed',
+    colMode: 'Mode',
+    colKeywords: 'Keywords',
+    colActions: 'Actions',
+    modeOff: 'No filter',
+    modeAllow: 'Allow: only matching',
+    modeDeny: 'Deny: skip matching',
+    placeholder: 'nvidia, chip, layoffs',
+    save: 'Save',
+    saved: 'Saved',
+    hint: 'Keywords match title, summary and body, case-insensitively. Filtered items are marked as read and never archived. rss_index is not affected.',
+    disabledSuffix: ' (disabled)',
   },
 };
 
@@ -581,9 +640,99 @@ const messagesPanel: WebUiPanel = {
   },
 };
 
+const keywordsPanel: WebUiPanel = {
+  mount: async (ctx: WebUiPanelContext) => {
+    const S = stringsFor(ctx.language).keywords;
+    const { ui, root } = ctx;
+
+    const card = ui.sheet({ title: S.title, desc: S.desc });
+    const status = ui.msgline('');
+    const refresh = ui.button(S.refresh, { variant: 'primary' });
+    const bar = ui.rowbar();
+    bar.append(refresh, status);
+
+    const table = ui.table({
+      head: [S.colFeed, S.colMode, S.colKeywords, S.colActions],
+      maxHeight: 'calc(100vh - 320px)',
+    });
+    card.body.append(bar, table.el, ui.msgline(S.hint));
+    root.append(card.el);
+
+    const sub = (text: string): HTMLDivElement => {
+      const el = ui.h('div', null, text);
+      el.style.color = 'var(--ink-soft)';
+      el.style.fontSize = '12px';
+      el.style.marginTop = '2px';
+      return el;
+    };
+
+    const render = (state: KeywordsState) => {
+      table.clear(S.empty);
+      for (const feed of state.feeds) {
+        const summaryLine = sub(`${feed.summary}${feed.enabled ? '' : S.disabledSuffix}`);
+        const titleCell = ui.h('div');
+        titleCell.append(ui.h('div', null, feed.title), summaryLine);
+
+        const mode = ui.select({
+          options: [
+            { value: 'off', label: S.modeOff },
+            { value: 'allow', label: S.modeAllow },
+            { value: 'deny', label: S.modeDeny },
+          ],
+          value: feed.filterMode,
+        });
+        const words = ui.input({
+          value: feed.filterKeywords.join(', '),
+          placeholder: S.placeholder,
+        });
+        const save = ui.button(S.save, { size: 'sm' });
+        const note = ui.msgline('');
+
+        // 切到「不过滤」时清空关键词，避免留下一条看不见的名单。
+        mode.addEventListener('change', () => {
+          if (mode.value === 'off') words.value = '';
+        }, { signal: ctx.signal });
+
+        save.addEventListener('click', () => void attempt(note, () => ctx.invoke<KeywordResult>('update', [
+          feed.id,
+          { filterMode: mode.value, filterKeywords: words.value },
+        ]), (result) => {
+          feed.filterMode = result.filterMode;
+          feed.filterKeywords = result.filterKeywords;
+          feed.summary = result.summary;
+          summaryLine.textContent = `${result.summary}${feed.enabled ? '' : S.disabledSuffix}`;
+          words.value = result.filterKeywords.join(', ');
+          mode.value = result.filterMode;
+          return S.saved;
+        }), { signal: ctx.signal });
+
+        const actions = ui.h('div', 'rowbar');
+        actions.append(save, note);
+        table.addRow([
+          { el: titleCell },
+          { el: mode },
+          { el: words },
+          { el: actions },
+        ]);
+      }
+    };
+
+    const load = async () => {
+      await attempt(status, () => ctx.invoke<KeywordsState>('list'), (state) => {
+        render(state);
+        return `${state.feeds.length} ${S.colFeed}`;
+      });
+    };
+
+    refresh.addEventListener('click', () => void load(), { signal: ctx.signal });
+    await load();
+  },
+};
+
 export default {
   panels: {
     feeds: feedsPanel,
     messages: messagesPanel,
+    keywords: keywordsPanel,
   },
 };

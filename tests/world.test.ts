@@ -371,12 +371,13 @@ describe('WebUI 数据面', () => {
     expect((await ui(h.world).invoke?.('messages', 'list', [{}]) as { total: number }).total).toBe(0);
   });
 
-  it('声明了两个页签、状态灯与配置组', () => {
+  it('声明了三个页签、状态灯与配置组', () => {
     const h = harness();
     const decl = ui(h.world);
-    expect(decl.panels?.map((panel) => panel.id)).toEqual(['feeds', 'messages']);
+    expect(decl.panels?.map((panel) => panel.id)).toEqual(['feeds', 'messages', 'keywords']);
     expect(decl.panels?.[0].title).toBe('Rss/Atom 管理');
     expect(decl.panels?.[1].title).toBe('Rss/Atom 源的消息');
+    expect(decl.panels?.[2].title).toBe('RSS/Atom 源关键词设置');
     expect(decl.config?.[0].owner).toBe('world:rss');
     expect(decl.promptDocs?.[0].role).toBe('envPrompt');
   });

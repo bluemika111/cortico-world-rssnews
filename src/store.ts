@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join } from 'node:path';
 import { shortHash } from './text.ts';
 import { normalizeInterval, normalizeMaxNewItems, normalizeTimeout, parseScheduleTimes } from './schedule.ts';
+import { normalizeFilter, parseFilterKeywords } from './filter.ts';
 import type { ArchiveEntry, FeedDefaults, FeedInput, FeedRecord } from './types.ts';
 
 const FEEDS_FILE = 'feeds.json';
@@ -27,8 +28,15 @@ export interface FeedStoreOptions {
   log?: StoreLogger;
 }
 
-export interface ArchiveQuery {
-  feedId?: string;
+/** 跟存档一起落盘的小状态。 */
+export interface StoreState {
+  /** 每日摘要已经用掉的槽，`YYYY-MM-DD HH:MM`。 */
+  lastDigestSlot?: string;
+  /** 上一次摘要覆盖到的时间（ISO），用来算「过去 24 小时」的起点。 */
+  lastDigestAt?: string;
+}
+
+export interface ArchiveQuery {  feedId?: string;
   query?: string;
   page?: number;
   pageSize?: number;
@@ -59,6 +67,8 @@ export class FeedStore {
   private archiveEntries: ArchiveEntry[] = [];
   /** 下一条消息的编号；编号只增不减，删档也不回收，免得旧编号指到别的消息。 */
   private nextSeq = 0;
+  /** 跟着存档一起落盘的小状态（每日摘要已经推到哪一刻等）。 */
+  private stateData: StoreState = {};
   private loaded = false;
   private readonly dir: string | null;
 
@@ -107,10 +117,13 @@ export class FeedStore {
         .filter((feed): feed is FeedRecord => !!feed && typeof feed === 'object' && typeof feed.url === 'string')
         .map((feed) => this.normalizeLoaded(feed));
     }
-    const archive = this.readJson<{ version?: number; nextSeq?: number; entries?: ArchiveEntry[] }>(ARCHIVE_FILE);
+    const archive = this.readJson<{ version?: number; nextSeq?: number; entries?: ArchiveEntry[]; state?: StoreState }>(ARCHIVE_FILE);
     if (archive?.entries && Array.isArray(archive.entries)) {
       this.archiveEntries = archive.entries.filter((entry): entry is ArchiveEntry => !!entry && typeof entry === 'object');
       this.assignMissingSeq(typeof archive.nextSeq === 'number' ? archive.nextSeq : 0);
+    }
+    if (archive?.state && typeof archive.state === 'object') {
+      this.stateData = { ...archive.state };
     }
   }
 
@@ -144,6 +157,7 @@ export class FeedStore {
 
   /** 老版本/手改的文件可能有缺字段，补上能用的默认值。 */
   private normalizeLoaded(feed: FeedRecord): FeedRecord {
+    const filter = normalizeFilter(feed.filterMode, parseFilterKeywords(feed.filterKeywords));
     return {
       ...feed,
       title: typeof feed.title === 'string' && feed.title.trim() ? feed.title : hostOf(feed.url),
@@ -151,8 +165,11 @@ export class FeedStore {
       intervalMinutes: normalizeInterval(feed.intervalMinutes, 30),
       scheduleTimes: parseScheduleTimes(feed.scheduleTimes),
       timeoutMs: normalizeTimeout(feed.timeoutMs, 20_000),
-      maxNewItems: normalizeMaxNewItems(feed.maxNewItems, 3),
+      maxNewItems: normalizeMaxNewItems(feed.maxNewItems, 5),
       allowModel: feed.allowModel !== false,
+      filterMode: filter.filterMode,
+      filterKeywords: filter.filterKeywords,
+      consecutiveFailures: Number.isFinite(feed.consecutiveFailures) ? Math.max(0, Math.round(feed.consecutiveFailures)) : 0,
       addedAt: typeof feed.addedAt === 'string' ? feed.addedAt : new Date().toISOString(),
       seen: Array.isArray(feed.seen) ? feed.seen.slice(-SEEN_LIMIT) : [],
     };
@@ -163,7 +180,12 @@ export class FeedStore {
   }
 
   private persistArchive(): void {
-    this.writeJson(ARCHIVE_FILE, { version: ARCHIVE_VERSION, nextSeq: this.nextSeq, entries: this.archiveEntries });
+    this.writeJson(ARCHIVE_FILE, {
+      version: ARCHIVE_VERSION,
+      nextSeq: this.nextSeq,
+      entries: this.archiveEntries,
+      state: this.stateData,
+    });
   }
 
   // ── 订阅 ────────────────────────────────────────────────────────────
@@ -209,6 +231,7 @@ export class FeedStore {
 
     const now = new Date().toISOString();
     const id = this.freshId(url);
+    const filter = normalizeFilter(input.filterMode, parseFilterKeywords(input.filterKeywords));
     const feed: FeedRecord = {
       id,
       url,
@@ -219,6 +242,9 @@ export class FeedStore {
       timeoutMs: normalizeTimeout(input.timeoutMs, defaults.timeoutMs),
       maxNewItems: normalizeMaxNewItems(input.maxNewItems, defaults.maxNewItems),
       allowModel: input.allowModel === undefined ? defaults.allowModel : input.allowModel !== false,
+      filterMode: filter.filterMode,
+      filterKeywords: filter.filterKeywords,
+      consecutiveFailures: 0,
       addedAt: now,
       seen: [],
     };
@@ -235,7 +261,7 @@ export class FeedStore {
     return `f${Date.now().toString(36)}`;
   }
 
-  update(id: string, patch: Partial<FeedInput> & Partial<Pick<FeedRecord, 'lastAttemptAt' | 'lastFetchedAt' | 'lastError' | 'lastSlot' | 'etag' | 'lastModified' | 'lastNewCount'>>): FeedRecord | undefined {
+  update(id: string, patch: Partial<FeedInput> & Partial<Pick<FeedRecord, 'lastAttemptAt' | 'lastFetchedAt' | 'lastError' | 'lastSlot' | 'etag' | 'lastModified' | 'lastNewCount' | 'consecutiveFailures' | 'disabledReason' | 'disabledAt'>>): FeedRecord | undefined {
     this.load();
     const feed = this.feeds.find((item) => item.id === id);
     if (!feed) return undefined;
@@ -252,6 +278,17 @@ export class FeedStore {
     if (patch.timeoutMs !== undefined) feed.timeoutMs = normalizeTimeout(patch.timeoutMs, feed.timeoutMs);
     if (patch.maxNewItems !== undefined) feed.maxNewItems = normalizeMaxNewItems(patch.maxNewItems, feed.maxNewItems);
     if (patch.allowModel !== undefined) feed.allowModel = !!patch.allowModel;
+    if (patch.filterMode !== undefined || patch.filterKeywords !== undefined) {
+      // 模式与关键词一起收，避免出现「白名单但一个词都没有」这种空过滤。
+      const mode = patch.filterMode !== undefined ? patch.filterMode : feed.filterMode;
+      const words = patch.filterKeywords !== undefined ? parseFilterKeywords(patch.filterKeywords) : feed.filterKeywords;
+      const filter = normalizeFilter(mode, words);
+      feed.filterMode = filter.filterMode;
+      feed.filterKeywords = filter.filterKeywords;
+    }
+    if (patch.consecutiveFailures !== undefined) feed.consecutiveFailures = Math.max(0, Math.round(patch.consecutiveFailures));
+    if ('disabledReason' in patch) feed.disabledReason = patch.disabledReason ?? undefined;
+    if ('disabledAt' in patch) feed.disabledAt = patch.disabledAt ?? undefined;
     if (patch.lastAttemptAt !== undefined) feed.lastAttemptAt = patch.lastAttemptAt;
     if (patch.lastFetchedAt !== undefined) feed.lastFetchedAt = patch.lastFetchedAt;
     if (patch.lastSlot !== undefined) feed.lastSlot = patch.lastSlot;
@@ -332,6 +369,18 @@ export class FeedStore {
     if (!this.archiveEntries.length) return null;
     const seqs = this.archiveEntries.map((entry) => entry.seq);
     return { min: Math.min(...seqs), max: Math.max(...seqs) };
+  }
+
+  /** 跟着存档落盘的小状态。 */
+  state(): Readonly<StoreState> {
+    this.load();
+    return this.stateData;
+  }
+
+  setState(patch: StoreState): void {
+    this.load();
+    this.stateData = { ...this.stateData, ...patch };
+    this.persistArchive();
   }
 
   clearArchive(feedId?: string): number {

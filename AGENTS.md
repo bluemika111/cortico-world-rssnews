@@ -19,17 +19,18 @@
 | `src/feed.ts` / `src/xml.ts` | RSS 2.0 / Atom / RDF 解析，自带 XML 解析器（无运行时依赖）。 |
 | `src/http.ts` | fetch 包装：超时、体积上限、ETag/304、HTML 误判。 |
 | `src/store.ts` | `feeds.json` + `archive.json` 的读写、去重键、消息存档分页。 |
-| `src/schedule.ts` | 「现在该拉谁」：间隔、定时时刻、时区、下一次时间。 |
+| `src/schedule.ts` | 「现在该拉谁」：间隔、定时时刻、时区、下一次时间、降频后的有效间隔。 |
 | `src/search.ts` | 关键词匹配（标题/正文/时间）与分页。 |
-| `src/model-text.ts` | 给模型的文字：事件正文、两个工具的回执、环境提示词里的源清单。 |
+| `src/filter.ts` | 每源白名单/黑名单：关键词解析、模式互斥、是否放过一条。 |
+| `src/model-text.ts` | 给模型的文字：事件正文（新消息 / 摘要 / 停用）、三个工具的回执、环境提示词里的源清单。 |
 | `src/strings.ts` | 页面文案（中/英）。 |
-| `src/webui/client.ts` | 浏览器端两个页签，构建成 `dist/webui.js`。 |
+| `src/webui/client.ts` | 浏览器端三个页签，构建成 `dist/webui.js`。 |
 
 ## 别重新验证的事实
 
 - 契约 `cortico.api = 6`，与 Coopanion 0.2.20 一致；工具名必须带 `<短名>_` 前缀，所以是 `rss_fetch` / `rss_index` / `rss_read`。
 - **`webUi().panels` 就是页签**：宿主把没有 `slot` 的面板渲染成世界页的标签页（`webui-pages/host.ts` 的 `tabbed()`）。
-  顺序即显示顺序，`feeds` 在前、`messages` 在后。
+  顺序即显示顺序：`feeds`、`messages`、`keywords`。
 - 面板数据面是 `invoke(panel, method, args)`，第一个参数永远是面板 id。写测试时最容易错的就是这里。
 - 事件用 `rss.new_items`，`senderKey` 是源的 id；默认 `debounce`，配置 `wakeOnNewItems` 时 `flush`。
 - 定时靠 15 秒一拍自检（`TICK_MS`），不维护「下一次时间」表；`nextRunAt()` 只给界面显示用。
@@ -45,6 +46,18 @@
   `renderIndexDigest({lowCost})` 三处；正文一直在存档里，`rss_read` 两种模式下都能读。
 - `rss_read` 一次最多 10 条（`READ_LIMIT`），超出的在回执里点名；`parseSeq()` 只认 ASCII 数字与全角 `＃`，
   不认中文数字。
+- **关键词过滤只在 `ingest` 里生效**：`passed = fresh.filter(passesFilter)`，被丢的只是 `markSeen`，
+  既不进存档也不推事件；`rss_index` 走自己的 `indexFetch`，故意不过滤。`asFeedInput()` 必须带上
+  `filterMode` / `filterKeywords`，否则界面上的保存会被悄悄丢掉（踩过一次）。
+- **降频靠 `effectiveIntervalMinutes(feed)`**：失败 ≥ `throttleAfterFailures` 时 `max(60, 间隔×4)`；
+  `dueReason` / `nextRunAt` 都用它，用户填的 `intervalMinutes` 不变。
+- **自动停用只在第一次到达阈值时推事件**：`handleFailures` 开头 `if (!feed.enabled) return`，
+  否则手动 pull 一个已停用的源会反复推 `rss.feed_disabled`。
+- **每日摘要的槽在 `archive.json` 的 `state` 段**（`lastDigestSlot` / `lastDigestAt`），
+  `maybeDigest()` 在 `tick()` 末尾跑：靠「本地 HH:MM === digestTime 且槽不是今天」判断，
+  没消息也记槽（避免同一分钟重算），但不推空摘要。
+- **静默时段只改投递口径**：`pushEvent` 在静默期用 `piggyback`（不唤醒），事件照常产生；
+  `passesFilter` 与摘要不受影响。跨午夜用 `from > to` 的两个区间判断。
 
 ## 踩过的坑
 

@@ -1,7 +1,8 @@
 /**
- * 发给模型的文字：事件正文与两个工具的回执。
+ * 发给模型的文字：事件正文与三个工具的回执。
  * 这里只管「说清楚有什么」，不替她决定要不要开口。
  */
+import { describeFilter } from './filter.ts';
 import type { FeedRecord } from './types.ts';
 
 export interface ItemView {
@@ -27,6 +28,8 @@ export interface FetchResultView {
   newCount: number;
   /** 超出「一次最多递几条」而没有递上来的新消息数量。 */
   skipped: number;
+  /** 被这个源的关键词过滤丢掉的新消息数量。 */
+  filtered?: number;
   /** 这次没有走网络（存档里就有）。 */
   cached?: boolean;
 }
@@ -92,6 +95,7 @@ export function renderFeedLine(feed: FeedRecord): string {
     `一次最多 ${feed.maxNewItems} 条`,
     `超时 ${(feed.timeoutMs / 1000).toFixed(0)} 秒`,
     feed.allowModel ? '可主动拉取' : '不允许模型拉取',
+    feed.filterMode === 'off' ? '' : describeFilter(feed),
   ].filter((part) => !!part);
   return `- ${feed.title}（${feed.id}）${describeSchedule(feed)} · ${flags.join(' · ')}`;
 }
@@ -127,6 +131,9 @@ export function renderNewItemsEvent(
   }
   if (result.skipped > 0) {
     lines.push(`（还有 ${result.skipped} 条更新的没一并递上：这个源一次最多给 ${feed.maxNewItems} 条）`);
+  }
+  if (result.filtered) {
+    lines.push(`（另有 ${result.filtered} 条新消息被这个源的关键词过滤丢掉了：${describeFilter(feed)}）`);
   }
   lines.push('');
   lines.push(
@@ -182,6 +189,9 @@ export function renderFetchDigest(results: readonly FetchResultView[], opts: Fet
     });
     if (result.skipped > 0) {
       lines.push(`  （另有 ${result.skipped} 条更新的没递上来：这个源一次最多给 ${result.feed.maxNewItems} 条；要看全用 rss_index）`);
+    }
+    if (result.filtered) {
+      lines.push(`  （另有 ${result.filtered} 条被这个源的关键词过滤丢掉了：${describeFilter(result.feed)}）`);
     }
   }
   if (opts.lowCost) {
@@ -329,5 +339,61 @@ export function renderReadResult(opts: ReadResultOptions): string {
     lines.push('');
     lines.push(`（${problems.join('；')}${opts.range ? `；现有编号 #${opts.range.min}–#${opts.range.max}` : ''}）`);
   }
+  return lines.join('\n');
+}
+
+// ── 每日摘要 ──────────────────────────────────────────────────────────
+
+export interface DigestGroup {
+  feed: FeedRecord;
+  items: Array<{ seq: number; title: string; publishedAt?: string }>;
+  /** 这个源在过去 24 小时里被关键词过滤掉或超出条数的数量。 */
+  omitted: number;
+}
+
+export interface DigestOptions {
+  timezone: string;
+  /** 摘要覆盖的时间段起点（ISO）。 */
+  since?: string;
+  /** 一共列了几条。 */
+  total: number;
+  /** 过去这段时间里有多少条落在存档外（可选提示）。 */
+  groups: readonly DigestGroup[];
+  /** 关掉低消耗时也提醒可以用 rss_read。 */
+  lowCost: boolean;
+}
+
+/**
+ * 每日摘要：一条事件给出「过去 24 小时各源有什么」，按源分组、每组只给编号与标题。
+ * 这是概览，不塞正文；想读哪条就 rss_read。
+ */
+export function renderDigestEvent(opts: DigestOptions): string {
+  const lines: string[] = [];
+  const since = opts.since ? fmtLocal(opts.since, opts.timezone) : '';
+  lines.push(`[RSS] 每日摘要 · ${opts.groups.length} 个源、共 ${opts.total} 条${since ? `（${since} 之后）` : ''}`);
+  for (const group of opts.groups) {
+    const omitted = group.omitted > 0 ? `（另有 ${group.omitted} 条没列）` : '';
+    lines.push('');
+    lines.push(`【${feedHeading(group.feed.title, group.feed.id)}】${group.items.length} 条${omitted}`);
+    for (const item of group.items) {
+      const when = fmtLocal(item.publishedAt, opts.timezone);
+      const clock = when ? when.slice(11) : '';
+      lines.push(`· #${item.seq}${clock ? ` · ${clock}` : ''} · ${item.title}`);
+    }
+  }
+  lines.push('');
+  lines.push('这是过去一天各订阅源的消息清单，只有编号与标题。想读哪条的全文就把编号交给 rss_read（一次最多 10 条）；想看某个话题用 rss_index。');
+  return lines.join('\n');
+}
+
+/** 源因为连续失败被自动停用时推出的事件。 */
+export function renderFeedDisabledEvent(feed: FeedRecord, failures: number, lastError: string | undefined, timezone: string, nextRetryHint: string): string {
+  const lines: string[] = [];
+  lines.push(`[RSS] 订阅源「${feed.title}」（id: ${feed.id}）连续 ${failures} 次拉取失败，已被自动停用。`);
+  if (lastError) lines.push(`最后一次失败：${lastError}`);
+  if (feed.lastAttemptAt) lines.push(`最后一次尝试：${fmtLocal(feed.lastAttemptAt, timezone)}`);
+  lines.push('');
+  lines.push('停用只是不再定时拉它：这个源的消息还能用 rss_read 读存档里的旧条目，rss_index / rss_fetch 也不会再碰它。');
+  lines.push(`地址改好（或确认源站恢复）之后，${nextRetryHint}，计数会清零、拉取恢复。`);
   return lines.join('\n');
 }

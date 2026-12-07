@@ -23,6 +23,22 @@ export interface RssConfigSection {
   indexFetchLimit: number;
   /** 索引工具每页给几条。 */
   indexPageSize: number;
+  /** 每天到这个时刻给一次摘要；空串表示不摘要。 */
+  digestTime: string;
+  /** 摘要里每个源最多列几条。 */
+  digestPerFeed: number;
+  /** 摘要总共最多列几条。 */
+  digestMaxItems: number;
+  /** 静默时段开关：这段时间里抓到的新消息只排队，不叫醒她。 */
+  quietEnabled: boolean;
+  /** 静默开始时刻，`HH:MM`。 */
+  quietFrom: string;
+  /** 静默结束时刻，`HH:MM`。 */
+  quietTo: string;
+  /** 连续失败到几次开始降频。 */
+  throttleAfterFailures: number;
+  /** 连续失败到几次自动停用并告诉她。 */
+  disableAfterFailures: number;
 }
 
 export const RSS_DEFAULTS: RssConfigSection = {
@@ -37,6 +53,14 @@ export const RSS_DEFAULTS: RssConfigSection = {
   archiveLimit: 500,
   indexFetchLimit: 50,
   indexPageSize: 5,
+  digestTime: '21:00',
+  digestPerFeed: 5,
+  digestMaxItems: 25,
+  quietEnabled: true,
+  quietFrom: '23:00',
+  quietTo: '06:00',
+  throttleAfterFailures: 5,
+  disableAfterFailures: 10,
 };
 
 export function rssConfigGroup(): ConfigGroup {
@@ -86,9 +110,65 @@ export function rssConfigGroup(): ConfigGroup {
         'worlds.rss.defaultMaxNewItems': {
           type: 'integer',
           title: '新订阅源的默认推送条数',
-          description: '一次最多递几条新消息，默认 3。',
+          description: '一次最多递几条新消息，默认 5。',
           minimum: 1,
           maximum: 50,
+          'x-hot': true,
+        },
+        'worlds.rss.digestTime': {
+          type: 'string',
+          title: '每日摘要时间',
+          description: '每天到这个时刻，把过去 24 小时各源的新消息合成一条摘要事件递给她；留空表示不摘要。',
+          'x-hot': true,
+        },
+        'worlds.rss.digestPerFeed': {
+          type: 'integer',
+          title: '摘要里每个源几条',
+          description: '摘要按源分组，每个源最多列这么多条（编号 + 标题），默认 5。',
+          minimum: 1,
+          maximum: 20,
+          'x-hot': true,
+        },
+        'worlds.rss.digestMaxItems': {
+          type: 'integer',
+          title: '摘要总条数上限',
+          description: '一次摘要最多列几条，默认 25；超出的按时间丢老的。',
+          minimum: 5,
+          maximum: 100,
+          'x-hot': true,
+        },
+        'worlds.rss.quietEnabled': {
+          type: 'boolean',
+          title: '静默时段',
+          description: '开着时，这段时间里抓到的新消息只排队，不叫醒她；消息照常进存档，摘要也会带上。',
+          'x-hot': true,
+        },
+        'worlds.rss.quietFrom': {
+          type: 'string',
+          title: '静默开始',
+          description: 'HH:MM，默认 23:00。可以跨午夜。',
+          'x-hot': true,
+        },
+        'worlds.rss.quietTo': {
+          type: 'string',
+          title: '静默结束',
+          description: 'HH:MM，默认 06:00。',
+          'x-hot': true,
+        },
+        'worlds.rss.throttleAfterFailures': {
+          type: 'integer',
+          title: '连续失败几次开始降频',
+          description: '到这么多连续失败后，拉取间隔拉长到 4 倍（不少于 60 分钟），默认 5。',
+          minimum: 1,
+          maximum: 50,
+          'x-hot': true,
+        },
+        'worlds.rss.disableAfterFailures': {
+          type: 'integer',
+          title: '连续失败几次自动停用',
+          description: '到这么多连续失败就停用这个源，并推一条事件告诉她原因，默认 10。改好地址后在管理页重新启用即可。',
+          minimum: 2,
+          maximum: 100,
           'x-hot': true,
         },
         'worlds.rss.defaultAllowModel': {

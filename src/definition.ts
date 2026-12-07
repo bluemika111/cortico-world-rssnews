@@ -36,6 +36,22 @@ export const RSS: WorldDefinition<RssConfigSection> = {
           en: 'A feed came round and had new items; the text carries each item\'s number, feed, time and title (plus summary and link when low-cost mode is off), up to that feed\'s own per-pull limit.',
         },
       },
+      {
+        type: 'rss.digest',
+        description: {
+          zh: '每日摘要：到点把过去 24 小时各源的新消息按源分组列成一条，只给编号与标题，想读全文再用 rss_read。',
+          en: 'A daily digest: at the configured time, the past 24 hours of every feed grouped by feed, numbers and titles only; read any of them with rss_read.',
+        },
+        trigger: 'debounce',
+      },
+      {
+        type: 'rss.feed_disabled',
+        description: {
+          zh: '某个订阅源连续拉取失败到阈值、被自动停用了；正文写明失败次数、最后一次的错误与怎么恢复。',
+          en: 'A feed failed too many times in a row and was disabled; the text says how many failures, the last error and how to bring it back.',
+        },
+        trigger: 'flush',
+      },
     ],
   },
 };

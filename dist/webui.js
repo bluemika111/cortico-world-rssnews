@@ -71,6 +71,24 @@ var zh = {
     failed: "\u5931\u8D25",
     link: "\u539F\u6587\u94FE\u63A5",
     emptyBody: "\u8FD9\u6761\u6D88\u606F\u6CA1\u6709\u6B63\u6587\uFF0C\u53EA\u6709\u6807\u9898\u3002"
+  },
+  keywords: {
+    title: "RSS/Atom \u6E90\u5173\u952E\u8BCD\u8BBE\u7F6E",
+    desc: "\u7ED9\u6BCF\u4E2A\u6E90\u4E00\u4E2A\u767D\u540D\u5355\u6216\u9ED1\u540D\u5355\uFF1A\u767D\u540D\u5355\u53EA\u63A8\u542B\u5173\u952E\u8BCD\u7684\uFF0C\u9ED1\u540D\u5355\u8DF3\u8FC7\u542B\u5173\u952E\u8BCD\u7684\u3002\u540C\u4E00\u4E2A\u6E90\u53EA\u80FD\u4E8C\u9009\u4E00\uFF0C\u5173\u952E\u8BCD\u7528\u9017\u53F7\u5206\u9694\u3002",
+    refresh: "\u5237\u65B0",
+    empty: "\u8FD8\u6CA1\u6709\u8BA2\u9605\u6E90\u3002\u5148\u53BB\u300CRss/Atom \u7BA1\u7406\u300D\u52A0\u4E00\u4E2A\u3002",
+    colFeed: "\u6E90",
+    colMode: "\u65B9\u5F0F",
+    colKeywords: "\u5173\u952E\u8BCD",
+    colActions: "\u64CD\u4F5C",
+    modeOff: "\u4E0D\u8FC7\u6EE4",
+    modeAllow: "\u767D\u540D\u5355\uFF1A\u53EA\u8981\u542B",
+    modeDeny: "\u9ED1\u540D\u5355\uFF1A\u8DF3\u8FC7\u542B",
+    placeholder: "\u82F1\u4F1F\u8FBE, \u82AF\u7247, \u88C1\u5458",
+    save: "\u4FDD\u5B58",
+    saved: "\u5DF2\u4FDD\u5B58",
+    hint: "\u5173\u952E\u8BCD\u5206\u522B\u5339\u914D\u6807\u9898\u3001\u6458\u8981\u4E0E\u6B63\u6587\uFF0C\u4E0D\u533A\u5206\u5927\u5C0F\u5199\uFF1B\u88AB\u8FC7\u6EE4\u6389\u7684\u6D88\u606F\u8BB0\u4E3A\u5DF2\u8BFB\u3001\u4E0D\u8FDB\u5B58\u6863\u3002rss_index \u4E0D\u53D7\u8FD9\u91CC\u9650\u5236\u3002",
+    disabledSuffix: "\uFF08\u5DF2\u505C\u7528\uFF09"
   }
 };
 var en = {
@@ -145,6 +163,24 @@ var en = {
     failed: "Failed",
     link: "Source link",
     emptyBody: "This item has no body, only a title."
+  },
+  keywords: {
+    title: "Feed keyword filters",
+    desc: "Give each feed an allow or deny list: allow keeps only matching items, deny skips matching ones. One mode per feed; separate keywords with commas.",
+    refresh: "Refresh",
+    empty: 'No feed yet. Add one in "RSS / Atom feeds" first.',
+    colFeed: "Feed",
+    colMode: "Mode",
+    colKeywords: "Keywords",
+    colActions: "Actions",
+    modeOff: "No filter",
+    modeAllow: "Allow: only matching",
+    modeDeny: "Deny: skip matching",
+    placeholder: "nvidia, chip, layoffs",
+    save: "Save",
+    saved: "Saved",
+    hint: "Keywords match title, summary and body, case-insensitively. Filtered items are marked as read and never archived. rss_index is not affected.",
+    disabledSuffix: " (disabled)"
   }
 };
 var stringsFor = (language) => String(language).toLowerCase().startsWith("zh") ? zh : en;
@@ -472,10 +508,88 @@ var messagesPanel = {
     await load();
   }
 };
+var keywordsPanel = {
+  mount: async (ctx) => {
+    const S = stringsFor(ctx.language).keywords;
+    const { ui, root } = ctx;
+    const card = ui.sheet({ title: S.title, desc: S.desc });
+    const status = ui.msgline("");
+    const refresh = ui.button(S.refresh, { variant: "primary" });
+    const bar = ui.rowbar();
+    bar.append(refresh, status);
+    const table = ui.table({
+      head: [S.colFeed, S.colMode, S.colKeywords, S.colActions],
+      maxHeight: "calc(100vh - 320px)"
+    });
+    card.body.append(bar, table.el, ui.msgline(S.hint));
+    root.append(card.el);
+    const sub = (text) => {
+      const el = ui.h("div", null, text);
+      el.style.color = "var(--ink-soft)";
+      el.style.fontSize = "12px";
+      el.style.marginTop = "2px";
+      return el;
+    };
+    const render = (state) => {
+      table.clear(S.empty);
+      for (const feed of state.feeds) {
+        const summaryLine = sub(`${feed.summary}${feed.enabled ? "" : S.disabledSuffix}`);
+        const titleCell = ui.h("div");
+        titleCell.append(ui.h("div", null, feed.title), summaryLine);
+        const mode = ui.select({
+          options: [
+            { value: "off", label: S.modeOff },
+            { value: "allow", label: S.modeAllow },
+            { value: "deny", label: S.modeDeny }
+          ],
+          value: feed.filterMode
+        });
+        const words = ui.input({
+          value: feed.filterKeywords.join(", "),
+          placeholder: S.placeholder
+        });
+        const save = ui.button(S.save, { size: "sm" });
+        const note = ui.msgline("");
+        mode.addEventListener("change", () => {
+          if (mode.value === "off") words.value = "";
+        }, { signal: ctx.signal });
+        save.addEventListener("click", () => void attempt(note, () => ctx.invoke("update", [
+          feed.id,
+          { filterMode: mode.value, filterKeywords: words.value }
+        ]), (result) => {
+          feed.filterMode = result.filterMode;
+          feed.filterKeywords = result.filterKeywords;
+          feed.summary = result.summary;
+          summaryLine.textContent = `${result.summary}${feed.enabled ? "" : S.disabledSuffix}`;
+          words.value = result.filterKeywords.join(", ");
+          mode.value = result.filterMode;
+          return S.saved;
+        }), { signal: ctx.signal });
+        const actions = ui.h("div", "rowbar");
+        actions.append(save, note);
+        table.addRow([
+          { el: titleCell },
+          { el: mode },
+          { el: words },
+          { el: actions }
+        ]);
+      }
+    };
+    const load = async () => {
+      await attempt(status, () => ctx.invoke("list"), (state) => {
+        render(state);
+        return `${state.feeds.length} ${S.colFeed}`;
+      });
+    };
+    refresh.addEventListener("click", () => void load(), { signal: ctx.signal });
+    await load();
+  }
+};
 var client_default = {
   panels: {
     feeds: feedsPanel,
-    messages: messagesPanel
+    messages: messagesPanel,
+    keywords: keywordsPanel
   }
 };
 export {

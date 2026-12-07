@@ -13,24 +13,36 @@ import type { PushOptions, ToolDef, ToolOutcome, World, WorldHost, WorldWebUiDec
 import { nowIso } from 'cortico/core/util.ts';
 import { RSS_DEFAULTS, rssConfigGroup, type RssConfigSection } from './config.ts';
 import { parseFeed, type FeedEntry, type ParsedFeed } from './feed.ts';
+import { describeFilter, passesFilter } from './filter.ts';
 import { fetchFeedText, type FetchFeedTextOptions, type FetchFeedTextResult } from './http.ts';
 import {
   describeSchedule,
   fmtLocal,
+  renderDigestEvent,
+  renderFeedDisabledEvent,
   renderFeedList,
   renderFetchDigest,
   renderIndexDigest,
   renderNewItemsEvent,
   renderReadResult,
+  type DigestGroup,
   type FetchResultView,
   type IndexHit,
   type ItemView,
   type ReadEntry,
 } from './model-text.ts';
-import { clampInt, dueReason, localTimeParts, nextRunAt } from './schedule.ts';
+import {
+  clampInt,
+  dueReason,
+  effectiveIntervalMinutes,
+  localTimeParts,
+  nextRunAt,
+  THROTTLE_AFTER_FAILURES,
+} from './schedule.ts';
 import { haystackOf, normalizeKeywords, paginate, type MatchMode } from './search.ts';
 import { FeedStore, type ArchiveQuery } from './store.ts';
 import { text as strings } from './strings.ts';
+import type { TriggerMode } from 'cortico/core/types.ts';
 import type { ArchiveEntry, FeedDefaults, FeedInput, FeedRecord } from './types.ts';
 
 const ENV_PROMPT_FILE = fileURLToPath(new URL('./ENV_PROMPT.md', import.meta.url));
@@ -49,6 +61,7 @@ const READ_LIMIT = 10;
 
 export const PANEL_FEEDS = 'feeds';
 export const PANEL_MESSAGES = 'messages';
+export const PANEL_KEYWORDS = 'keywords';
 
 /**
  * 模板文件在哪：**先认本模块旁边的那个**。
@@ -290,6 +303,7 @@ export class RssWorld implements World {  readonly id = 'rss';
       panels: [
         { id: PANEL_FEEDS, title: t.panelFeedsTitle, description: t.panelFeedsDescription },
         { id: PANEL_MESSAGES, title: t.panelMessagesTitle, description: t.panelMessagesDescription },
+        { id: PANEL_KEYWORDS, title: t.panelKeywordsTitle, description: t.panelKeywordsDescription },
       ],
       invoke: (panel, method, args) => this.invoke(panel, method, args),
       config: [rssConfigGroup()],
@@ -353,6 +367,88 @@ export class RssWorld implements World {  readonly id = 'rss';
       // 定时那一轮把这一分钟的槽记掉，免得同一分钟里第二次 tick 再来一遍。
       void this.runFeed(feed, 'schedule', { slot: reason === 'time', cacheMs: 0 }).catch(() => {});
     }
+    await this.maybeDigest(now);
+  }
+
+  // ── 每日摘要 ────────────────────────────────────────────────────────
+
+  /**
+   * 每天到点把过去 24 小时的消息合成一条摘要事件。
+   * 与「每条新闻一个事件」相比，这是把注意力从全天摊平到一次：低消耗模式的另一半。
+   */
+  private async maybeDigest(now: number): Promise<void> {
+    const host = this.host;
+    if (!host) return;
+    const cfg = this.cfg();
+    const time = String(cfg.digestTime ?? '').trim();
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return;
+
+    const { dateKey, hhmm } = localTimeParts(now, this.timezone());
+    if (hhmm !== time) return;
+    const slot = `${dateKey} ${hhmm}`;
+    const state = this.store.state();
+    if (state.lastDigestSlot === slot) return;
+
+    const since = state.lastDigestAt ? Date.parse(state.lastDigestAt) : Number.NaN;
+    // 正常情况下覆盖过去 24 小时；上次摘要很久以前（停机几天）也只回看 24 小时，免得一次灌爆。
+    const from = Number.isFinite(since) && now - since < 24 * 3600_000 ? since : now - 24 * 3600_000;
+    const fromIso = new Date(from).toISOString();
+
+    const perFeed = Math.max(1, cfg.digestPerFeed ?? RSS_DEFAULTS.digestPerFeed);
+    const maxItems = Math.max(1, cfg.digestMaxItems ?? RSS_DEFAULTS.digestMaxItems);
+    const titles = new Map(this.store.list().map((feed) => [feed.id, feed]));
+
+    // 存档是「新的在前」；按时间窗筛出这段时间里的消息再按源分组。
+    const rows = this.store.archive()
+      .filter((row) => (row.publishedAt ?? row.fetchedAt) >= fromIso)
+      .filter((row) => titles.has(row.feedId));
+
+    const groups: DigestGroup[] = [];
+    for (const feed of this.store.list()) {
+      const mine = rows.filter((row) => row.feedId === feed.id);
+      if (!mine.length) continue;
+      const take = mine.slice(0, perFeed);
+      groups.push({
+        feed,
+        items: take.map((row) => ({
+          seq: row.seq,
+          title: row.title,
+          ...(row.publishedAt ? { publishedAt: row.publishedAt } : {}),
+        })),
+        omitted: mine.length - take.length,
+      });
+    }
+
+    if (!groups.length) {
+      // 这一天没消息也把槽记掉，别在同一分钟里反复算。
+      this.store.setState({ lastDigestSlot: slot, lastDigestAt: new Date(now).toISOString() });
+      return;
+    }
+
+    // 总量上限：按时间丢老的，先算出总共留几条。
+    let budget = maxItems;
+    const trimmed: DigestGroup[] = [];
+    for (const group of groups) {
+      if (budget <= 0) break;
+      const take = group.items.slice(0, budget);
+      budget -= take.length;
+      trimmed.push({ ...group, items: take, omitted: group.omitted + (group.items.length - take.length) });
+    }
+    const total = trimmed.reduce((sum, group) => sum + group.items.length, 0);
+
+    const text = renderDigestEvent({
+      timezone: this.timezone(),
+      since: fromIso,
+      total,
+      groups: trimmed,
+      lowCost: this.lowCost(),
+    });
+    const anchor = trimmed[0].feed;
+    this.store.setState({ lastDigestSlot: slot, lastDigestAt: new Date(now).toISOString() });
+    await this.pushEvent(anchor, text, 'rss.digest', 'debounce').catch((error: unknown) => {
+      this.log.warn('每日摘要投递失败', { error: String(error) });
+    });
+    this.log.info(`每日摘要已投递：${trimmed.length} 个源、${total} 条`);
   }
 
   // ── 拉取 ────────────────────────────────────────────────────────────
@@ -416,7 +512,7 @@ export class RssWorld implements World {  readonly id = 'rss';
       });
 
       if (response.notModified) {
-        this.store.update(feed.id, { lastFetchedAt: stamp, lastError: '', lastNewCount: 0 });
+        this.store.update(feed.id, { lastFetchedAt: stamp, lastError: '', lastNewCount: 0, consecutiveFailures: 0 });
         return {
           feed,
           items: this.archiveItems(feed.id, feed.maxNewItems),
@@ -435,10 +531,52 @@ export class RssWorld implements World {  readonly id = 'rss';
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.store.update(feed.id, { lastError: message });
-      this.log.warn(`拉取「${feed.title}」失败`, { error: message, url: feed.url });
+      const failures = (feed.consecutiveFailures ?? 0) + 1;
+      this.store.update(feed.id, { lastError: message, consecutiveFailures: failures });
+      this.log.warn(`拉取「${feed.title}」失败（连续 ${failures} 次）`, { error: message, url: feed.url });
+      this.handleFailures(feed, failures, message);
       return { feed, error: message, items: [], newCount: 0, skipped: 0 };
     }
+  }
+
+  /**
+   * 连续失败的分级处置：
+   * 到降频阈值只是把间隔拉长（schedule.ts 的 effectiveIntervalMinutes 生效），
+   * 到停用阈值就真的停掉这个源，并推一条事件告诉她原因——人不用盯日志也能发现源挂了。
+   */
+  private handleFailures(feed: FeedRecord, failures: number, message: string): void {
+    // 已经停用的源不再重复处置：手动拉一次失败不该反复推“被停用”。
+    if (!feed.enabled) return;
+    const cfg = this.cfg();
+    const throttleAt = Math.max(1, cfg.throttleAfterFailures ?? THROTTLE_AFTER_FAILURES);
+    const disableAt = Math.max(throttleAt + 1, cfg.disableAfterFailures ?? 10);
+
+    if (failures === throttleAt) {
+      this.log.warn(`「${feed.title}」连续失败 ${failures} 次，拉取间隔已拉长`, {
+        url: feed.url,
+        effectiveMinutes: effectiveIntervalMinutes({ ...feed, consecutiveFailures: failures }),
+      });
+      return;
+    }
+    if (failures < disableAt) return;
+
+    const at = new Date(this.nowMs()).toISOString();
+    this.store.update(feed.id, {
+      enabled: false,
+      disabledReason: `连续 ${failures} 次拉取失败：${message}`,
+      disabledAt: at,
+    });
+    this.log.warn(`「${feed.title}」连续失败 ${failures} 次，已自动停用`, { url: feed.url, error: message });
+    const text = renderFeedDisabledEvent(
+      { ...feed, enabled: false },
+      failures,
+      message,
+      this.timezone(),
+      '到「Rss/Atom 管理」页把它重新启用',
+    );
+    this.pushEvent(feed, text, 'rss.feed_disabled', 'flush').catch((error: unknown) => {
+      this.log.warn('停用通知投递失败', { error: String(error) });
+    });
   }
 
   /** 把解析结果并进订阅记录：算新旧、存档、必要时推事件。 */
@@ -451,6 +589,9 @@ export class RssWorld implements World {  readonly id = 'rss';
     const entries = sortNewestFirst(parsed.entries);
     const known = new Set(feed.seen);
     const fresh = entries.filter((entry) => !known.has(entry.id));
+    // 关键词过滤只作用于「递给她」：被丢掉的记成已读、不进存档，免得消息页也被灌满。
+    const passed = fresh.filter((entry) => passesFilter(feed, entry));
+    const filtered = fresh.length - passed.length;
 
     // 源自己的标题比主机名好用；只在还顶着主机名时换。
     const adoptTitle = parsed.title && (!feed.title || feed.title === hostOf(feed.url)) ? parsed.title : undefined;
@@ -458,7 +599,9 @@ export class RssWorld implements World {  readonly id = 'rss';
     const patch: Record<string, unknown> = {
       lastFetchedAt: stamp,
       lastError: '',
-      lastNewCount: fresh.length,
+      lastNewCount: passed.length,
+      // 拉到东西就算这个源活着，失败计数清零。
+      consecutiveFailures: 0,
     };
     if (meta.etag) patch.etag = meta.etag;
     if (meta.lastModified) patch.lastModified = meta.lastModified;
@@ -468,10 +611,9 @@ export class RssWorld implements World {  readonly id = 'rss';
 
     // 先写存档：编号在那里分配，回头递给模型的每一条才带得上 #n。
     const seqOf = new Map<string, number>();
-    if (entries.length) {
-      const stored = this.store.pushArchive(
-        entries.slice(0, ARCHIVE_PER_FETCH).map((entry) => this.toArchive(feed, entry, stamp)),
-      );
+    const archivable = entries.filter((entry) => passesFilter(feed, entry)).slice(0, ARCHIVE_PER_FETCH);
+    if (archivable.length) {
+      const stored = this.store.pushArchive(archivable.map((entry) => this.toArchive(feed, entry, stamp)));
       for (const row of stored) seqOf.set(row.entryId, row.seq);
     }
 
@@ -481,18 +623,19 @@ export class RssWorld implements World {  readonly id = 'rss';
       return this.store.archive().find((row) => row.feedId === feed.id && row.entryId === entryId)?.seq;
     };
 
-    const handedOver = fresh.length
-      ? fresh.slice(0, feed.maxNewItems).map((entry) => this.toView(entry, true, seqFor(entry.id)))
-      : entries.slice(0, feed.maxNewItems).map((entry) => this.toView(entry, false, seqFor(entry.id)));
+    const handedOver = passed.length
+      ? passed.slice(0, feed.maxNewItems).map((entry) => this.toView(entry, true, seqFor(entry.id)))
+      : archivable.slice(0, feed.maxNewItems).map((entry) => this.toView(entry, false, seqFor(entry.id)));
 
     const result: FetchResultView = {
       feed,
       items: handedOver,
-      newCount: fresh.length,
-      skipped: Math.max(0, fresh.length - handedOver.filter((item) => item.isNew).length),
+      newCount: passed.length,
+      skipped: Math.max(0, passed.length - handedOver.filter((item) => item.isNew).length),
+      ...(filtered ? { filtered } : {}),
     };
 
-    if (fresh.length && feed.enabled) {
+    if (passed.length && feed.enabled) {
       const text = renderNewItemsEvent(result, this.timezone(), this.clampBody(), this.lowCost());
       this.pushEvent(feed, text).catch((error: unknown) => {
         this.log.warn('新消息事件投递失败', { error: String(error) });
@@ -550,7 +693,7 @@ export class RssWorld implements World {  readonly id = 'rss';
   }
 
   private clampBody(): number {
-    return Math.min(2000, Math.max(0, this.cfg().maxBodyChars ?? RSS_DEFAULTS.maxBodyChars));
+    return Math.min(4000, Math.max(0, this.cfg().maxBodyChars ?? RSS_DEFAULTS.maxBodyChars));
   }
 
   /** 低消耗模式：只给编号、来源、时间、标题；正文留给 rss_read。 */
@@ -558,13 +701,35 @@ export class RssWorld implements World {  readonly id = 'rss';
     return this.cfg().lowCost === true;
   }
 
-  private async pushEvent(feed: FeedRecord, text: string): Promise<void> {
+  /**
+   * 静默时段：这段时间里新消息不叫醒她，只排队（piggyback），等她下次活动一并知道。
+   * 支持跨午夜（默认 23:00–06:00）。
+   */
+  private inQuietHours(nowMs = this.nowMs()): boolean {
+    const cfg = this.cfg();
+    if (cfg.quietEnabled === false) return false;
+    const from = String(cfg.quietFrom ?? RSS_DEFAULTS.quietFrom).trim();
+    const to = String(cfg.quietTo ?? RSS_DEFAULTS.quietTo).trim();
+    if (!/^\d{2}:\d{2}$/.test(from) || !/^\d{2}:\d{2}$/.test(to) || from === to) return false;
+    const { hhmm } = localTimeParts(nowMs, this.timezone());
+    return from < to ? hhmm >= from && hhmm < to : hhmm >= from || hhmm < to;
+  }
+
+  private async pushEvent(
+    feed: FeedRecord,
+    text: string,
+    type = 'rss.new_items',
+    trigger?: TriggerMode,
+  ): Promise<void> {
     const host = this.host;
     if (!host) return;
-    const opts: PushOptions = { trigger: this.cfg().wakeOnNewItems ? 'flush' : 'debounce' };
+    const quiet = this.inQuietHours();
+    const opts: PushOptions = {
+      trigger: trigger ?? (quiet ? 'piggyback' : this.cfg().wakeOnNewItems ? 'flush' : 'debounce'),
+    };
     await host.pushEvent(
       {
-        type: 'rss.new_items',
+        type,
         ts: nowIso(this.timezone()),
         source: this.id,
         senderKey: feed.id,
@@ -893,6 +1058,43 @@ export class RssWorld implements World {  readonly id = 'rss';
       }
     }
 
+    if (panel === PANEL_KEYWORDS) {
+      switch (method) {
+        case 'list':
+          return {
+            feeds: this.store.list().map((feed) => ({
+              id: feed.id,
+              title: feed.title,
+              enabled: feed.enabled,
+              filterMode: feed.filterMode,
+              filterKeywords: feed.filterKeywords,
+              summary: describeFilter(feed),
+            })),
+          };
+        case 'update': {
+          const id = String(args[0] ?? '');
+          const patch = (args[1] ?? {}) as Record<string, unknown>;
+          const feed = this.store.update(id, {
+            ...(patch.filterMode !== undefined ? { filterMode: patch.filterMode as FeedRecord['filterMode'] } : {}),
+            ...(patch.filterKeywords !== undefined ? { filterKeywords: patch.filterKeywords as string[] | string } : {}),
+          });
+          if (!feed) throw new Error(`没有这个订阅源：${id}`);
+          this.log.info(`订阅源「${feed.title}」的关键词过滤已更新`, {
+            mode: feed.filterMode,
+            keywords: feed.filterKeywords.length,
+          });
+          return {
+            id: feed.id,
+            filterMode: feed.filterMode,
+            filterKeywords: feed.filterKeywords,
+            summary: describeFilter(feed),
+          };
+        }
+        default:
+          throw new Error(`未知方法：${panel}.${method}`);
+      }
+    }
+
     throw new Error(`未知面板：${panel}`);
   }
 
@@ -934,6 +1136,14 @@ export class RssWorld implements World {  readonly id = 'rss';
       lastFetchedText: feed.lastFetchedAt ? fmtLocal(feed.lastFetchedAt, this.timezone()) : null,
       lastError: feed.lastError ?? null,
       lastNewCount: feed.lastNewCount ?? 0,
+      consecutiveFailures: feed.consecutiveFailures ?? 0,
+      disabledReason: feed.disabledReason ?? null,
+      disabledAt: feed.disabledAt ?? null,
+      throttled: (feed.consecutiveFailures ?? 0) >= (this.cfg().throttleAfterFailures ?? THROTTLE_AFTER_FAILURES),
+      effectiveIntervalMinutes: effectiveIntervalMinutes(feed),
+      filterMode: feed.filterMode,
+      filterKeywords: feed.filterKeywords,
+      filterText: describeFilter(feed),
       nextRunAt: next,
       nextRunText: next ? fmtLocal(new Date(next).toISOString(), this.timezone()) : null,
       seenCount: feed.seen.length,
@@ -1056,5 +1266,11 @@ function asFeedInput(raw: unknown): FeedInput {
   if (value.timeoutMs !== undefined) input.timeoutMs = String(value.timeoutMs);
   if (value.maxNewItems !== undefined) input.maxNewItems = String(value.maxNewItems);
   if (typeof value.allowModel === 'boolean') input.allowModel = value.allowModel;
+  if (typeof value.filterMode === 'string') input.filterMode = value.filterMode as FeedInput['filterMode'];
+  if (value.filterKeywords !== undefined) {
+    input.filterKeywords = Array.isArray(value.filterKeywords)
+      ? value.filterKeywords.map((item) => String(item))
+      : String(value.filterKeywords);
+  }
   return input;
 }

@@ -7,6 +7,8 @@ export interface RssStrings {
   panelFeedsDescription: string;
   panelMessagesTitle: string;
   panelMessagesDescription: string;
+  panelKeywordsTitle: string;
+  panelKeywordsDescription: string;
   promptDocTitle: string;
   promptDocDescription: string;
   lampFeeds: string;
@@ -28,6 +30,8 @@ const zh: RssStrings = {
   panelFeedsDescription: '订阅源清单：地址、拉取节奏、超时、一次递几条、允不允许她自己来拉。',
   panelMessagesTitle: 'Rss/Atom 源的消息',
   panelMessagesDescription: '已经拉到的消息，按时间从新到旧排；点一条看正文。',
+  panelKeywordsTitle: 'RSS/Atom 源关键词设置',
+  panelKeywordsDescription: '给每个源设白名单或黑名单关键词（同一个源只能二选一），推送时按它筛。',
   promptDocTitle: 'RSS / Atom 订阅 · 环境提示词',
   promptDocDescription: '说明这些事件是什么、两个工具各自什么时候用。',
   lampFeeds: '订阅源',
@@ -49,6 +53,8 @@ const en: RssStrings = {
   panelFeedsDescription: 'The subscription list: address, cadence, timeout, how many items per pull, and whether she may pull it herself.',
   panelMessagesTitle: 'Feed messages',
   panelMessagesDescription: 'Messages already pulled, newest first; click one to read the body.',
+  panelKeywordsTitle: 'Feed keyword filters',
+  panelKeywordsDescription: 'Give a feed an allow or deny list of keywords (one per feed); pushes are filtered by it.',
   promptDocTitle: 'RSS / Atom · environment prompt',
   promptDocDescription: 'What these events are and when each of the two tools applies.',
   lampFeeds: 'Feeds',

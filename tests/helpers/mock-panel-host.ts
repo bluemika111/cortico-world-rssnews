@@ -66,7 +66,7 @@ function makeUi(doc: Document, drawers: PanelHarness['drawers']): WebUi {
       if (opts.onChange) node.addEventListener('change', () => opts.onChange?.(node.value));
       return node;
     },
-    select: (opts: { options?: readonly (string | { value: string; label?: string })[] }) => {
+    select: (opts: { options?: readonly (string | { value: string; label?: string })[]; value?: string }) => {
       const node = el(doc, 'select', 'field');
       for (const option of opts.options ?? []) {
         const item = doc.createElement('option');
@@ -79,6 +79,7 @@ function makeUi(doc: Document, drawers: PanelHarness['drawers']): WebUi {
         }
         node.appendChild(item);
       }
+      if (opts.value !== undefined) node.value = opts.value;
       return node;
     },
     textarea: (opts: { value?: string; placeholder?: string } = {}) => {

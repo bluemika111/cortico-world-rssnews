@@ -1,5 +1,8 @@
 /** 订阅数据与消息存档的形状；store.ts 负责落盘，world.ts 负责用。 */
 
+/** 关键词过滤：同一时间只能选一种，`off` 表示不过滤。 */
+export type FeedFilterMode = 'off' | 'allow' | 'deny';
+
 export interface FeedRecord {
   /** 本插件内部的稳定 id，`f` 开头。 */
   id: string;
@@ -18,10 +21,19 @@ export interface FeedRecord {
   maxNewItems: number;
   /** 是否允许模型主动拉取这个源（两个工具都看它）。 */
   allowModel: boolean;
+  /** 关键词过滤模式；`allow` 只留命中的，`deny` 丢掉命中的。 */
+  filterMode: FeedFilterMode;
+  /** 过滤用的关键词；模式为 `off` 时没有意义。 */
+  filterKeywords: string[];
   addedAt: string;
   lastAttemptAt?: string;
   lastFetchedAt?: string;
   lastError?: string;
+  /** 连续失败次数；成功一次就归零。到阈值会降频、再往上会停用。 */
+  consecutiveFailures: number;
+  /** 被自动停用时记下的原因与时间，面板上要显示。 */
+  disabledReason?: string;
+  disabledAt?: string;
   /** 最近一次成功拉取时新条目的数量。 */
   lastNewCount?: number;
   /** 定时拉取已经用掉的槽，`YYYY-MM-DD HH:MM`，避免同一分钟拉两次。 */
@@ -56,6 +68,8 @@ export interface FeedInput {
   timeoutMs?: number | string;
   maxNewItems?: number | string;
   allowModel?: boolean;
+  filterMode?: FeedFilterMode;
+  filterKeywords?: string[] | string;
 }
 
 /** 新建订阅源时从配置里取的默认值。 */

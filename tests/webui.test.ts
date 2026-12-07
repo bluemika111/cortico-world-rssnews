@@ -74,11 +74,12 @@ afterEach(() => {
 });
 
 describe('浏览器端产物', () => {
-  it('导出两个页签，名字与服务端声明一致', async () => {
+  it('导出三个页签，名字与服务端声明一致', async () => {
     const impl = await panels();
-    expect(Object.keys(impl).sort()).toEqual(['feeds', 'messages']);
+    expect(Object.keys(impl).sort()).toEqual(['feeds', 'keywords', 'messages']);
     expect(typeof impl.feeds.mount).toBe('function');
     expect(typeof impl.messages.mount).toBe('function');
+    expect(typeof impl.keywords.mount).toBe('function');
   });
 });
 
@@ -205,5 +206,56 @@ describe('消息页签', () => {
     expect(pager).toContain('上一页');
     expect(pager).toContain('下一页');
     expect(host.root.textContent).toContain('第 1/1 页');
+  });
+});
+
+describe('关键词设置页签', () => {
+  it('列出每个源，默认不过滤', async () => {
+    const { world } = makeWorld();
+    await addFeed(world, { url: 'https://kw.example.com/feed', title: '关键词源' });
+    const impl = await panels();
+    const host = makePanelHarness(world, 'keywords');
+    await impl.keywords.mount(host.ctx);
+    expect(host.root.textContent).toContain('关键词源');
+    expect(host.root.textContent).toContain('不过滤');
+  });
+
+  it('选黑名单、填词、保存后这一行跟着变', async () => {
+    const { world } = makeWorld();
+    await addFeed(world, { url: 'https://kw2.example.com/feed', title: '要过滤的源' });
+    const impl = await panels();
+    const host = makePanelHarness(world, 'keywords');
+    await impl.keywords.mount(host.ctx);
+
+    const select = host.root.querySelector('select') as HTMLSelectElement;
+    const input = host.root.querySelector('input[placeholder="英伟达, 芯片, 裁员"]') as HTMLInputElement;
+    expect(select).toBeDefined();
+    expect(input).toBeDefined();
+    select.value = 'deny';
+    fire(select, 'change');
+    input.value = '广告, 抽奖';
+    clickText(host.root, '保存');
+
+    await waitFor(() => (host.root.textContent ?? '').includes('跳过含 广告'), 2000, '保存后的摘要');
+    expect(host.root.textContent).toContain('抽奖');
+    expect(host.root.textContent).toContain('已保存');
+  });
+
+  it('切回「不过滤」会清空关键词', async () => {
+    const { world } = makeWorld();
+    await addFeed(world, { url: 'https://kw3.example.com/feed', filterMode: 'allow', filterKeywords: '英伟达' });
+    const impl = await panels();
+    const host = makePanelHarness(world, 'keywords');
+    await impl.keywords.mount(host.ctx);
+
+    const select = host.root.querySelector('select') as HTMLSelectElement;
+    const input = host.root.querySelector('input') as HTMLInputElement;
+    expect(input.value).toContain('英伟达');
+    select.value = 'off';
+    fire(select, 'change');
+    expect(input.value).toBe('');
+
+    clickText(host.root, '保存');
+    await waitFor(() => (host.root.textContent ?? '').includes('不过滤'), 2000, '回到不过滤');
   });
 });

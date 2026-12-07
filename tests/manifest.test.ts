@@ -48,11 +48,17 @@ describe('扩展契约', () => {
     expect(pkg.files).toContain('describe.json');
   });
 
-  it('两个工具的声明都在 describe 里，事件类型一致', () => {
+  it('工具与事件的声明都在 describe 里', () => {
     const names = (RSS.describe?.tools ?? []).map((tool) => tool.name);
     expect(names).toEqual(['rss_fetch', 'rss_index', 'rss_read']);
-    expect((RSS.describe?.events ?? []).map((event) => event.type)).toEqual(['rss.new_items']);
+    expect((RSS.describe?.events ?? []).map((event) => event.type))
+      .toEqual(['rss.new_items', 'rss.digest', 'rss.feed_disabled']);
     expect(RSS.describe?.tools.every((tool) => tool.tags.includes('read'))).toBe(true);
+  });
+
+  it('清单带 internet 标签（扩展市场要求）', () => {
+    const cortico = pkg.cortico as Record<string, unknown>;
+    expect(cortico.tags).toContain('internet');
   });
 
   it('默认配置是关的，配置组覆盖的键都有默认值', () => {
