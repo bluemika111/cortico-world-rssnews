@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FeedStore } from '../src/store.ts';
 import type { FeedDefaults } from '../src/types.ts';
@@ -86,7 +86,9 @@ describe('落盘', () => {
     expect(reloaded.title).toBe('持久');
     expect(reloaded.seen).toEqual(['a', 'b']);
     expect(reloaded.lastFetchedAt).toBe('2026-11-24T08:00:00.000Z');
-    expect(JSON.parse(readFileSync(join(dir, 'feeds.json'), 'utf8')).feeds).toHaveLength(1);
+    expect(JSON.parse(readFileSync(join(dir, 'rssnews', 'feeds.json'), 'utf8')).feeds).toHaveLength(1);
+    // 不再往共用目录的根上写
+    expect(existsSync(join(dir, 'feeds.json'))).toBe(false);
   });
 
   it('没有数据目录时只在内存里，不炸', () => {
@@ -148,7 +150,8 @@ describe('消息编号', () => {
 
   it('老存档没有编号时按时间补，且只补一次', () => {
     const legacyDir = mkdtempSync(join(root, 'legacy-'));
-    writeFileSync(join(legacyDir, 'archive.json'), JSON.stringify({
+    mkdirSync(join(legacyDir, 'rssnews'), { recursive: true });
+    writeFileSync(join(legacyDir, 'rssnews', 'archive.json'), JSON.stringify({
       version: 1,
       entries: [
         { feedId: 'f1', entryId: 'new', title: '新', link: '', summary: '', body: '', publishedAt: '2026-11-24T05:00:00.000Z', fetchedAt: '2026-11-24T05:00:00.000Z' },
@@ -171,9 +174,32 @@ describe('消息编号', () => {
     ]);
     expect(next[0].seq).toBe(3);
 
-    const saved = JSON.parse(readFileSync(join(legacyDir, 'archive.json'), 'utf8')) as { nextSeq?: number };
+    const saved = JSON.parse(readFileSync(join(legacyDir, 'rssnews', 'archive.json'), 'utf8')) as { nextSeq?: number };
     expect(saved.nextSeq).toBe(3);
     rmSync(legacyDir, { recursive: true, force: true });
+  });
+
+  it('旧版本写在根目录的 feeds/archive 会被搬进子目录', () => {
+    const oldDir = mkdtempSync(join(root, 'oldlayout-'));
+    // 模拟 0.4.x：两个文件直接躺在 dataDir 根上
+    writeFileSync(join(oldDir, 'feeds.json'), JSON.stringify({
+      version: 1,
+      feeds: [{
+        id: 'f1', url: 'https://legacy.example.com/feed', title: '旧版源', enabled: true,
+        intervalMinutes: 30, scheduleTimes: [], timeoutMs: 20_000, maxNewItems: 5,
+        allowModel: true, filterMode: 'off', filterKeywords: [], consecutiveFailures: 0,
+        addedAt: '2026-11-24T00:00:00.000Z', seen: [],
+      }],
+    }), 'utf8');
+    writeFileSync(join(oldDir, 'archive.json'), JSON.stringify({ version: 1, entries: [] }), 'utf8');
+
+    const store = new FeedStore({ dir: oldDir, archiveLimit: () => 100 });
+    store.load();
+    expect(store.list()[0].title).toBe('旧版源');
+    // 文件搬到子目录，根上不再留
+    expect(existsSync(join(oldDir, 'rssnews', 'feeds.json'))).toBe(true);
+    expect(existsSync(join(oldDir, 'feeds.json'))).toBe(false);
+    rmSync(oldDir, { recursive: true, force: true });
   });
 });
 

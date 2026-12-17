@@ -50,7 +50,15 @@ var zh = {
     failed: "\u5931\u8D25",
     itemUnit: "\u6761",
     timeoutUnit: "\u79D2",
-    copyLink: "\u590D\u5236\u94FE\u63A5"
+    copyLink: "\u590D\u5236\u94FE\u63A5",
+    stateThrottled: "\u5DF2\u964D\u9891",
+    stateDisabled: "\u5DF2\u81EA\u52A8\u505C\u7528",
+    failuresHint: "\u8FDE\u7EED\u5931\u8D25 {n} \u6B21",
+    throttledHint: "\u8FDE\u7EED\u5931\u8D25 {n} \u6B21\uFF0C\u62C9\u53D6\u95F4\u9694\u5DF2\u62C9\u957F\u5230 {m} \u5206\u949F",
+    disabledHint: "\u505C\u7528\u539F\u56E0",
+    resetFailures: "\u91CD\u7F6E\u5931\u8D25\u8BA1\u6570",
+    resume: "\u6062\u590D\u62C9\u53D6",
+    resetDone: "\u5DF2\u590D\u4F4D\uFF1A\u5931\u8D25\u8BA1\u6570\u6E05\u96F6\uFF0C\u6062\u590D\u6309\u539F\u95F4\u9694\u62C9\u53D6"
   },
   messages: {
     title: "Rss/Atom \u6E90\u7684\u6D88\u606F",
@@ -87,7 +95,7 @@ var zh = {
     placeholder: "\u82F1\u4F1F\u8FBE, \u82AF\u7247, \u88C1\u5458",
     save: "\u4FDD\u5B58",
     saved: "\u5DF2\u4FDD\u5B58",
-    hint: "\u5173\u952E\u8BCD\u5206\u522B\u5339\u914D\u6807\u9898\u3001\u6458\u8981\u4E0E\u6B63\u6587\uFF0C\u4E0D\u533A\u5206\u5927\u5C0F\u5199\uFF1B\u88AB\u8FC7\u6EE4\u6389\u7684\u6D88\u606F\u8BB0\u4E3A\u5DF2\u8BFB\u3001\u4E0D\u8FDB\u5B58\u6863\u3002rss_index \u4E0D\u53D7\u8FD9\u91CC\u9650\u5236\u3002",
+    hint: "\u5173\u952E\u8BCD\u5206\u522B\u5339\u914D\u6807\u9898\u3001\u6458\u8981\u4E0E\u6B63\u6587\uFF0C\u4E0D\u533A\u5206\u5927\u5C0F\u5199\uFF1B\u88AB\u8FC7\u6EE4\u6389\u7684\u6D88\u606F\u8BB0\u4E3A\u5DF2\u8BFB\u3001\u4E0D\u8FDB\u5B58\u6863\u3002rssnews_index \u4E0D\u53D7\u8FD9\u91CC\u9650\u5236\u3002",
     disabledSuffix: "\uFF08\u5DF2\u505C\u7528\uFF09"
   }
 };
@@ -142,7 +150,15 @@ var en = {
     failed: "Failed",
     itemUnit: "items",
     timeoutUnit: "s",
-    copyLink: "Copy link"
+    copyLink: "Copy link",
+    stateThrottled: "Throttled",
+    stateDisabled: "Auto-disabled",
+    failuresHint: "{n} failures in a row",
+    throttledHint: "{n} failures in a row; interval stretched to {m} minutes",
+    disabledHint: "Disabled because",
+    resetFailures: "Reset failures",
+    resume: "Resume pulling",
+    resetDone: "Reset: failure count cleared, back to the normal interval"
   },
   messages: {
     title: "Feed messages",
@@ -179,7 +195,7 @@ var en = {
     placeholder: "nvidia, chip, layoffs",
     save: "Save",
     saved: "Saved",
-    hint: "Keywords match title, summary and body, case-insensitively. Filtered items are marked as read and never archived. rss_index is not affected.",
+    hint: "Keywords match title, summary and body, case-insensitively. Filtered items are marked as read and never archived. rssnews_index is not affected.",
     disabledSuffix: " (disabled)"
   }
 };
@@ -282,7 +298,7 @@ var feedsPanel = {
     });
     const render = (state) => {
       lastState = state;
-      table.clear(S.empty);
+      table.clear(state.feeds.length ? void 0 : S.empty);
       if (!editing) resetForm();
       for (const feed of state.feeds) {
         const errorPill = feed.lastError ? ui.pill(S.failed, "off") : null;
@@ -292,6 +308,15 @@ var feedsPanel = {
         if (errorPill) {
           const err = ui.h("div", "msgline bad", feed.lastError ?? "");
           titleCell.append(err);
+        }
+        if (feed.disabledReason) {
+          titleCell.append(ui.pill(S.stateDisabled, "off"));
+          titleCell.append(sub(`${S.disabledHint}\uFF1A${feed.disabledReason}`));
+        } else if (feed.throttled) {
+          titleCell.append(ui.pill(S.stateThrottled, "plain"));
+          titleCell.append(sub(S.throttledHint.replace("{n}", String(feed.consecutiveFailures)).replace("{m}", String(feed.effectiveIntervalMinutes))));
+        } else if (feed.consecutiveFailures > 0) {
+          titleCell.append(sub(`${S.failuresHint.replace("{n}", String(feed.consecutiveFailures))}`));
         }
         const limitCell = ui.h("div");
         limitCell.append(ui.h("div", null, `${feed.maxNewItems} ${S.itemUnit}`));
@@ -339,7 +364,16 @@ var feedsPanel = {
             return S.removed;
           });
         })(), { signal: ctx.signal });
-        actions.append(edit, pull, toggle, remove);
+        actions.append(edit, pull);
+        if (feed.consecutiveFailures > 0 || feed.disabledReason) {
+          const reset = ui.button(feed.disabledReason ? S.resume : S.resetFailures, { size: "sm", variant: "primary" });
+          reset.addEventListener("click", () => void attempt(formNote, () => ctx.invoke("reset", [feed.id]), () => {
+            void load();
+            return S.resetDone;
+          }), { signal: ctx.signal });
+          actions.append(reset);
+        }
+        actions.append(toggle, remove);
         table.addRow([
           { el: titleCell },
           { text: feed.scheduleText },
@@ -403,7 +437,7 @@ var messagesPanel = {
     const bar = ui.rowbar();
     bar.append(feedSelect, query, refresh, clear, status);
     const doc = root.ownerDocument ?? globalThis.document;
-    const list = ui.log({ variant: "conversation", maxHeight: "calc(100vh - 300px)", empty: S.empty });
+    const list = ui.log({ variant: "conversation", maxHeight: "calc(100vh - 300px)" });
     const prev = ui.button(S.prev, { size: "sm" });
     const next = ui.button(S.next, { size: "sm" });
     const pageLabel = ui.msgline("");
@@ -531,7 +565,7 @@ var keywordsPanel = {
       return el;
     };
     const render = (state) => {
-      table.clear(S.empty);
+      table.clear(state.feeds.length ? void 0 : S.empty);
       for (const feed of state.feeds) {
         const summaryLine = sub(`${feed.summary}${feed.enabled ? "" : S.disabledSuffix}`);
         const titleCell = ui.h("div");

@@ -96,7 +96,7 @@ describe('立即拉取工具', () => {
   it('给出源标题与它自己设定的条数', async () => {
     const h = harness();
     await addFeed(h, { url: 'https://rss.example.com/cctv/world' });
-    const text = await callTool(h, 'rss_fetch');
+    const text = await callTool(h, 'rssnews_fetch');
     expect(text).toContain('央视新闻 world');
     expect(text).toContain('英伟达发布新一代芯片');
     expect(text).toContain('韩国加码高考作弊举报悬赏');
@@ -111,7 +111,7 @@ describe('立即拉取工具', () => {
     const h = harness();
     const one = await addFeed(h, { url: 'https://one.example.com/feed', title: '第一个源' });
     await addFeed(h, { url: 'https://two.example.com/feed', title: '第二个源' });
-    const text = await callTool(h, 'rss_fetch');
+    const text = await callTool(h, 'rssnews_fetch');
     expect(text).toContain('【第一个源（id: ');
     expect(text).toContain('【第二个源（id: ');
     // 末尾不再单独喊一句“这个源的 id 是”
@@ -122,9 +122,9 @@ describe('立即拉取工具', () => {
   it('第二轮没有新消息时给最近的几条，并标明已读过', async () => {
     const h = harness();
     await addFeed(h, { url: 'https://rss.example.com/cctv/world' });
-    await callTool(h, 'rss_fetch');
+    await callTool(h, 'rssnews_fetch');
     h.advance(20_000);
-    const second = await callTool(h, 'rss_fetch');
+    const second = await callTool(h, 'rssnews_fetch');
     expect(second).toContain('没有新消息');
     expect(second).toContain('已读过');
   });
@@ -132,7 +132,7 @@ describe('立即拉取工具', () => {
   it('每个源的条数上限各自生效', async () => {
     const h = harness();
     await addFeed(h, { url: 'https://one.example.com/feed', maxNewItems: '1' });
-    const text = await callTool(h, 'rss_fetch');
+    const text = await callTool(h, 'rssnews_fetch');
     expect(text).toContain('英伟达发布新一代芯片');
     expect(text).not.toContain('韩国加码高考作弊举报悬赏');
   });
@@ -140,7 +140,7 @@ describe('立即拉取工具', () => {
   it('不允许模型拉取的源会被跳过并说明', async () => {
     const h = harness({ defaultAllowModel: false });
     await addFeed(h, { url: 'https://private.example.com/feed' });
-    const text = await callTool(h, 'rss_fetch');
+    const text = await callTool(h, 'rssnews_fetch');
     expect(text).toContain('不允许模型主动拉取');
     expect(h.calls).toHaveLength(0);
   });
@@ -148,7 +148,7 @@ describe('立即拉取工具', () => {
   it('停用的源也会被跳过', async () => {
     const h = harness();
     await addFeed(h, { url: 'https://off.example.com/feed', enabled: false });
-    const text = await callTool(h, 'rss_fetch');
+    const text = await callTool(h, 'rssnews_fetch');
     expect(text).toContain('已停用');
     expect(h.calls).toHaveLength(0);
   });
@@ -156,14 +156,14 @@ describe('立即拉取工具', () => {
   it('指定不存在的源时列出可用的源', async () => {
     const h = harness();
     await addFeed(h, { url: 'https://rss.example.com/cctv/world' });
-    const text = await callTool(h, 'rss_fetch', { feeds: ['不存在'] });
+    const text = await callTool(h, 'rssnews_fetch', { feeds: ['不存在'] });
     expect(text).toContain('没找到这些源');
     expect(text).toContain('rss.example.com');
   });
 
   it('没有订阅时的空态是可执行的', async () => {
     const h = harness();
-    const text = await callTool(h, 'rss_fetch');
+    const text = await callTool(h, 'rssnews_fetch');
     expect(text).toContain('还没有订阅任何源');
   });
 
@@ -197,11 +197,11 @@ describe('关键词索引工具', () => {
   it('多关键词命中任一，一页 5 条，可翻页', async () => {
     const h = harness({}, manyItems(7, '英伟达'));
     await addFeed(h, { url: 'https://index.example.com/feed' });
-    const first = await callTool(h, 'rss_index', { feeds: ['https://index.example.com/feed'], keywords: ['英伟达'] });
+    const first = await callTool(h, 'rssnews_index', { feeds: ['https://index.example.com/feed'], keywords: ['英伟达'] });
     expect(first).toContain('命中 7 条');
     expect(first).toContain('第 1/2 页');
     expect(first).toContain('还有 2 条');
-    const second = await callTool(h, 'rss_index', { feeds: ['https://index.example.com/feed'], keywords: ['英伟达'], page: 2 });
+    const second = await callTool(h, 'rssnews_index', { feeds: ['https://index.example.com/feed'], keywords: ['英伟达'], page: 2 });
     expect(second).toContain('第 2/2 页');
     // 命中行现在带存档编号，`#7` 是第 7 条
     expect(second).toContain('#7');
@@ -215,24 +215,24 @@ describe('关键词索引工具', () => {
     </channel></rss>`;
     const h = harness({}, xml);
     await addFeed(h, { url: 'https://both.example.com/feed' });
-    const all = await callTool(h, 'rss_index', { feeds: ['https://both.example.com/feed'], keywords: ['英伟达', '黄仁勋'], mode: 'all' });
+    const all = await callTool(h, 'rssnews_index', { feeds: ['https://both.example.com/feed'], keywords: ['英伟达', '黄仁勋'], mode: 'all' });
     expect(all).toContain('命中 1 条');
     expect(all).toContain('英伟达与黄仁勋');
-    const any = await callTool(h, 'rss_index', { feeds: ['https://both.example.com/feed'], keywords: ['英伟达', '黄仁勋'], mode: 'any' });
+    const any = await callTool(h, 'rssnews_index', { feeds: ['https://both.example.com/feed'], keywords: ['英伟达', '黄仁勋'], mode: 'any' });
     expect(any).toContain('命中 3 条');
   });
 
   it('时间也能当关键词', async () => {
     const h = harness();
     await addFeed(h, { url: 'https://time.example.com/feed' });
-    const text = await callTool(h, 'rss_index', { feeds: ['https://time.example.com/feed'], keywords: ['15:57'] });
+    const text = await callTool(h, 'rssnews_index', { feeds: ['https://time.example.com/feed'], keywords: ['15:57'] });
     expect(text).toContain('英伟达发布新一代芯片');
   });
 
   it('没命中时给可以接着试的方向', async () => {
     const h = harness();
     await addFeed(h, { url: 'https://none.example.com/feed' });
-    const text = await callTool(h, 'rss_index', { feeds: ['https://none.example.com/feed'], keywords: ['不存在的关键词'] });
+    const text = await callTool(h, 'rssnews_index', { feeds: ['https://none.example.com/feed'], keywords: ['不存在的关键词'] });
     expect(text).toContain('没有命中');
     expect(text).toContain('换更短的词');
   });
@@ -240,16 +240,16 @@ describe('关键词索引工具', () => {
   it('缺参数时明确说缺什么', async () => {
     const h = harness();
     await addFeed(h, { url: 'https://args.example.com/feed' });
-    expect(await callTool(h, 'rss_index', { keywords: ['英伟达'] })).toContain('需要至少一个源');
-    expect(await callTool(h, 'rss_index', { feeds: ['https://args.example.com/feed'] })).toContain('需要至少一个关键词');
+    expect(await callTool(h, 'rssnews_index', { keywords: ['英伟达'] })).toContain('需要至少一个源');
+    expect(await callTool(h, 'rssnews_index', { feeds: ['https://args.example.com/feed'] })).toContain('需要至少一个关键词');
   });
 
   it('索引不会把条目算成已推送', async () => {
     const h = harness();
     await addFeed(h, { url: 'https://seen.example.com/feed' });
-    await callTool(h, 'rss_index', { feeds: ['https://seen.example.com/feed'], keywords: ['英伟达'] });
+    await callTool(h, 'rssnews_index', { feeds: ['https://seen.example.com/feed'], keywords: ['英伟达'] });
     h.advance(20_000);
-    const fetchText = await callTool(h, 'rss_fetch');
+    const fetchText = await callTool(h, 'rssnews_fetch');
     // 索引只是读，定时推送仍认为这些是新消息
     expect(fetchText).toContain('新消息共 4 条');
   });
@@ -262,7 +262,7 @@ describe('定时拉取', () => {
     await h.world.start(h.host);
     await waitFor(() => h.host.events.length > 0, 3000, '新消息事件');
     const event = h.host.events[0];
-    expect(event.type).toBe('rss.new_items');
+    expect(event.type).toBe('rssnews.new_items');
     expect(event.text).toContain('有 4 条新消息');
     expect(event.text).toContain('英伟达发布新一代芯片');
     expect(event.text).toContain('韩国加码高考作弊举报悬赏');
@@ -378,7 +378,7 @@ describe('WebUI 数据面', () => {
     expect(decl.panels?.[0].title).toBe('Rss/Atom 管理');
     expect(decl.panels?.[1].title).toBe('Rss/Atom 源的消息');
     expect(decl.panels?.[2].title).toBe('RSS/Atom 源关键词设置');
-    expect(decl.config?.[0].owner).toBe('world:rss');
+    expect(decl.config?.[0].owner).toBe('world:rssnews');
     expect(decl.promptDocs?.[0].role).toBe('envPrompt');
   });
 });
@@ -388,10 +388,10 @@ describe('环境提示词', () => {
     const h = harness();
     await addFeed(h, { url: 'https://rss.example.com/cctv/world', intervalMinutes: '30' });
     const vars = await h.world.envPromptVars();
-    expect(vars['rss.feeds']).toContain('rss.example.com');
-    expect(vars['rss.feeds']).toContain('每 30 分钟');
-    expect(vars['rss.state']).toContain('1 个源');
-    expect(vars['rss.timezone']).toBe(TZ);
+    expect(vars['rssnews.feeds']).toContain('rss.example.com');
+    expect(vars['rssnews.feeds']).toContain('每 30 分钟');
+    expect(vars['rssnews.state']).toContain('1 个源');
+    expect(vars['rssnews.timezone']).toBe(TZ);
   });
 
   it('模板只认模块旁边的那个，packageDir 指向 bot 包也不会串到别人家', () => {

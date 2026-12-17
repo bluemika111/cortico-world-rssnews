@@ -3,7 +3,7 @@
  * manifest 解析、包与定义的一致性、`describe.json` 与代码里的自描述逐字相同。
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EXTENSION_API_VERSIONS, parseExtensionManifest } from 'cortico/extensions/manifest.ts';
@@ -27,7 +27,8 @@ describe('扩展契约', () => {
   });
 
   it('包的 id 与定义一致，并且有浏览器端产物声明', () => {
-    expect(RSS.id).toBe('rss');
+    // `rss` 已被更早的扩展占用，本包用 rssnews
+    expect(RSS.id).toBe('rssnews');
     expect(pkg.name).toBe('cortico-world-rssnews');
     const cortico = pkg.cortico as Record<string, unknown>;
     expect(cortico.webUiClient).toBe('dist/webui.js');
@@ -48,11 +49,23 @@ describe('扩展契约', () => {
     expect(pkg.files).toContain('describe.json');
   });
 
+  it('清单声明了包内图标，文件真的在', () => {
+    const cortico = pkg.cortico as Record<string, unknown>;
+    expect(cortico.icon).toBe('icon.png');
+    expect(existsSync(join(pkgDir, 'icon.png'))).toBe(true);
+    expect(pkg.files).toContain('icon.png');
+  });
+
+  it('不使用 injection-risk 标签，因为第三方正文一直按 external 事件送达', () => {
+    const cortico = pkg.cortico as Record<string, unknown>;
+    expect(cortico.tags).not.toContain('injection-risk');
+  });
+
   it('工具与事件的声明都在 describe 里', () => {
     const names = (RSS.describe?.tools ?? []).map((tool) => tool.name);
-    expect(names).toEqual(['rss_fetch', 'rss_index', 'rss_read']);
+    expect(names).toEqual(['rssnews_fetch', 'rssnews_index', 'rssnews_read']);
     expect((RSS.describe?.events ?? []).map((event) => event.type))
-      .toEqual(['rss.new_items', 'rss.digest', 'rss.feed_disabled']);
+      .toEqual(['rssnews.new_items', 'rssnews.digest', 'rssnews.feed_disabled']);
     expect(RSS.describe?.tools.every((tool) => tool.tags.includes('read'))).toBe(true);
   });
 
@@ -70,7 +83,7 @@ describe('扩展契约', () => {
     // 低消耗模式默认开着
     expect(defaults.lowCost).toBe(true);
     const world = RSS.create({
-      id: 'rss',
+      id: 'rssnews',
       cfg: defaults,
       timezone: 'Asia/Shanghai',
       botName: 'test',
@@ -85,7 +98,7 @@ describe('扩展契约', () => {
     });
     const group = world.webUi?.('zh')?.config?.[0];
     for (const path of Object.keys(group?.schema.properties ?? {})) {
-      const key = path.replace(/^worlds\.rss\./, '');
+      const key = path.replace(/^worlds\.rssnews\./, '');
       expect((defaults as unknown as Record<string, unknown>)[key]).toBeDefined();
     }
   });

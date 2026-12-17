@@ -1,7 +1,7 @@
 /**
  * RSS / Atom 订阅：每个源按自己的节奏被拉下来，新消息写成事件递给她。
- * 三个工具给她主动权：`rss_fetch` 立即拉取，`rss_index` 按关键词翻订阅源，
- * `rss_read` 按编号读某条的全文（低消耗模式下这就是唯一看正文的入口）。
+ * 三个工具给她主动权：`rssnews_fetch` 立即拉取，`rssnews_index` 按关键词翻订阅源，
+ * `rssnews_read` 按编号读某条的全文（低消耗模式下这就是唯一看正文的入口）。
  *
  * 这个文件只管「什么时候拉、拉回来算新还是旧、递给谁」；解析、网络、落盘、文案各有自己的模块。
  */
@@ -56,7 +56,7 @@ const INDEX_CACHE_MS = 45_000;
 const ARCHIVE_PER_FETCH = 30;
 /** 索引工具一页最多几条。 */
 const INDEX_PAGE_MAX = 5;
-/** `rss_read` 一次最多读几条全文。 */
+/** `rssnews_read` 一次最多读几条全文。 */
 const READ_LIMIT = 10;
 
 export const PANEL_FEEDS = 'feeds';
@@ -102,7 +102,7 @@ export interface RssWorldOptions {
 /** 全部工具的声明；`describe` 与 `tools()` 都从这里取。 */
 export const RSS_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   {
-    name: 'rss_fetch',
+    name: 'rssnews_fetch',
     description:
       'Pull the RSS/Atom feeds right now and return their newest items. Without arguments it pulls every enabled feed that allows model pulls; pass "feeds" (ids, titles or URLs) to pull only those. Each feed returns at most that feed\'s own "max new items" count, newest first; when nothing is new you get its latest items marked as already read. Hits the network: a slow feed can take tens of seconds, so do not call it repeatedly to poll.',
     tags: ['read'],
@@ -120,7 +120,7 @@ export const RSS_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     },
   },
   {
-    name: 'rss_index',
+    name: 'rssnews_index',
     description:
       'Search the subscribed feeds by keyword. Fetches the newest entries of the given feeds (up to 50 per feed), matches every keyword against title, body and time, and returns the matches newest first, at most 5 per page. Pass page (1-based) to read further pages; the receipt reports how many matches remain.',
     tags: ['read'],
@@ -152,9 +152,9 @@ export const RSS_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     },
   },
   {
-    name: 'rss_read',
+    name: 'rssnews_read',
     description:
-      'Read the full text of messages by their number. Every message handed over by rss_fetch, rss_index or an rss.new_items event carries a number like "#12"; pass those numbers here to get the whole body, the source feed, the time and the link. Read-only, no network. In low-cost mode this is the only way to see the body.',
+      'Read the full text of messages by their number. Every message handed over by rssnews_fetch, rssnews_index or an rssnews.new_items event carries a number like "#12"; pass those numbers here to get the whole body, the source feed, the time and the link. Read-only, no network. In low-cost mode this is the only way to see the body.',
     tags: ['read'],
     parameters: {
       type: 'object',
@@ -182,7 +182,7 @@ interface IndexFeedResult {
   error?: string;
 }
 
-export class RssWorld implements World {  readonly id = 'rss';
+export class RssWorld implements World {  readonly id = 'rssnews';
 
   private host: WorldHost | null = null;
   private readonly store: FeedStore;
@@ -239,15 +239,15 @@ export class RssWorld implements World {  readonly id = 'rss';
     const archive = this.store.archive().length;
     const lowCost = this.lowCost();
     return {
-      'rss.feeds': renderFeedList(feeds),
-      'rss.state': [
+      'rssnews.feeds': renderFeedList(feeds),
+      'rssnews.state': [
         feeds.length
           ? `${feeds.length} 个源（${enabled.length} 个启用）；${lastSuccess ? `最近一次成功拉取在 ${fmtLocal(lastSuccess, this.timezone())}` : '还没成功拉取过'}`
           : '还没有订阅任何源。',
-        lowCost ? '低消耗模式开着：消息只给编号与标题，正文要用 rss_read 按编号读。' : '',
+        lowCost ? '低消耗模式开着：消息只给编号与标题，正文要用 rssnews_read 按编号读。' : '',
       ].filter(Boolean).join(' '),
-      'rss.archive': `${archive} 条`,
-      'rss.timezone': this.timezone(),
+      'rssnews.archive': `${archive} 条`,
+      'rssnews.timezone': this.timezone(),
     };
   }
 
@@ -309,16 +309,16 @@ export class RssWorld implements World {  readonly id = 'rss';
       config: [rssConfigGroup()],
       promptDocs: [
         {
-          key: 'worlds.rss.envPrompt',
+          key: 'worlds.rssnews.envPrompt',
           title: t.promptDocTitle,
           description: t.promptDocDescription,
           path: this.envPromptPath(),
           role: 'envPrompt',
           vars: [
-            { name: 'rss.feeds', description: '订阅源清单：名字、id、拉取节奏与一次最多几条。', multiline: true },
-            { name: 'rss.state', description: '源的数量、启用数量与最近一次成功拉取的时间。' },
-            { name: 'rss.archive', description: '消息存档里现在有多少条。' },
-            { name: 'rss.timezone', description: '部署的时区，消息时间按它显示。' },
+            { name: 'rssnews.feeds', description: '订阅源清单：名字、id、拉取节奏与一次最多几条。', multiline: true },
+            { name: 'rssnews.state', description: '源的数量、启用数量与最近一次成功拉取的时间。' },
+            { name: 'rssnews.archive', description: '消息存档里现在有多少条。' },
+            { name: 'rssnews.timezone', description: '部署的时区，消息时间按它显示。' },
           ],
         },
       ],
@@ -445,7 +445,7 @@ export class RssWorld implements World {  readonly id = 'rss';
     });
     const anchor = trimmed[0].feed;
     this.store.setState({ lastDigestSlot: slot, lastDigestAt: new Date(now).toISOString() });
-    await this.pushEvent(anchor, text, 'rss.digest', 'debounce').catch((error: unknown) => {
+    await this.pushEvent(anchor, text, 'rssnews.digest', 'debounce').catch((error: unknown) => {
       this.log.warn('每日摘要投递失败', { error: String(error) });
     });
     this.log.info(`每日摘要已投递：${trimmed.length} 个源、${total} 条`);
@@ -574,7 +574,7 @@ export class RssWorld implements World {  readonly id = 'rss';
       this.timezone(),
       '到「Rss/Atom 管理」页把它重新启用',
     );
-    this.pushEvent(feed, text, 'rss.feed_disabled', 'flush').catch((error: unknown) => {
+    this.pushEvent(feed, text, 'rssnews.feed_disabled', 'flush').catch((error: unknown) => {
       this.log.warn('停用通知投递失败', { error: String(error) });
     });
   }
@@ -696,7 +696,7 @@ export class RssWorld implements World {  readonly id = 'rss';
     return Math.min(4000, Math.max(0, this.cfg().maxBodyChars ?? RSS_DEFAULTS.maxBodyChars));
   }
 
-  /** 低消耗模式：只给编号、来源、时间、标题；正文留给 rss_read。 */
+  /** 低消耗模式：只给编号、来源、时间、标题；正文留给 rssnews_read。 */
   private lowCost(): boolean {
     return this.cfg().lowCost === true;
   }
@@ -715,10 +715,16 @@ export class RssWorld implements World {  readonly id = 'rss';
     return from < to ? hhmm >= from && hhmm < to : hhmm >= from || hhmm < to;
   }
 
+  /**
+   * 推事件。**origin 一律留给 Core 填 `external`**：正文里的标题、摘要、正文都算第三方网页内容，
+   * 按 `docs/worlds.md` 与 TAGS.md 的 `injection-risk` 定义，这类文本不能以 `internal` 进对话。
+   * 连「源被自动停用」的通知也走 external——它的正文里有源自报的标题，同样属于第三方文本；
+   * 反正 `senderKey` 与 `[RSS]` 前缀已经说明它是谁发的。
+   */
   private async pushEvent(
     feed: FeedRecord,
     text: string,
-    type = 'rss.new_items',
+    type = 'rssnews.new_items',
     trigger?: TriggerMode,
   ): Promise<void> {
     const host = this.host;
@@ -813,12 +819,12 @@ export class RssWorld implements World {  readonly id = 'rss';
 
     if (!refs.length) {
       return {
-        text: `rss_index 需要至少一个源。现有的源：${all.map((feed) => `${feed.title}（${feed.id}）`).join('、') || '无'}。`,
+        text: `rssnews_index 需要至少一个源。现有的源：${all.map((feed) => `${feed.title}（${feed.id}）`).join('、') || '无'}。`,
         failed: true,
       };
     }
     if (!keywords.length) {
-      return { text: 'rss_index 需要至少一个关键词。', failed: true };
+      return { text: 'rssnews_index 需要至少一个关键词。', failed: true };
     }
 
     const { feeds, missing } = this.store.resolve(refs);
@@ -915,7 +921,7 @@ export class RssWorld implements World {  readonly id = 'rss';
       const entries = sortNewestFirst(parsed.entries);
       const limited = entries.slice(0, limit);
       const stamp = new Date(this.nowMs()).toISOString();
-      // 索引命中的条目也要有编号，低消耗模式下模型才能用 rss_read 读全文。
+      // 索引命中的条目也要有编号，低消耗模式下模型才能用 rssnews_read 读全文。
       const seqOf = new Map<string, number>();
       if (limited.length) {
         const stored = this.store.pushArchive(limited.map((entry) => this.toArchive(feed, entry, stamp)));
@@ -949,7 +955,7 @@ export class RssWorld implements World {  readonly id = 'rss';
   // ── 工具：按编号读全文 ──────────────────────────────────────────────
 
   /**
-   * `rss_read`：模型拿着 `#12` 这样的编号来要正文。纯读存档，不发网络请求。
+   * `rssnews_read`：模型拿着 `#12` 这样的编号来要正文。纯读存档，不发网络请求。
    * 编号认不出、越界、已被存档上限挤掉，都写进回执，不当作失败——它只是想知道那条讲了什么。
    */
   private readTool(args: Record<string, unknown>): string | ToolOutcome {
@@ -965,13 +971,13 @@ export class RssWorld implements World {  readonly id = 'rss';
       if (!wanted.includes(parsed)) wanted.push(parsed);
     }
     if (!wanted.length && !unparsed.length) {
-      return { text: 'rss_read 需要至少一个编号，比如 {"ids":["#12","13"]}。', failed: true };
+      return { text: 'rssnews_read 需要至少一个编号，比如 {"ids":["#12","13"]}。', failed: true };
     }
 
     const titles = new Map(this.store.list().map((feed) => [feed.id, feed.title]));
     const entries: ReadEntry[] = [];
     const missing: number[] = [];
-    // 一次最多读 10 条：再多就该用 rss_index 缩小范围，而不是把整档塞进上下文。
+    // 一次最多读 10 条：再多就该用 rssnews_index 缩小范围，而不是把整档塞进上下文。
     for (const seq of wanted.slice(0, READ_LIMIT)) {
       const row = this.store.bySeq(seq);
       if (!row) {
@@ -1027,6 +1033,15 @@ export class RssWorld implements World {  readonly id = 'rss';
         case 'remove': {
           const id = String(args[0] ?? '');
           return { removed: this.store.remove(id) };
+        }
+        case 'reset': {
+          // 撤销降频 / 解除停用：清掉失败计数与停用记录，默认同时重新启用。
+          const id = String(args[0] ?? '');
+          const enable = args[1] === undefined ? true : args[1] !== false;
+          const feed = this.store.resetFailures(id, { enable });
+          if (!feed) throw new Error(`没有这个订阅源：${id}`);
+          this.log.info(`订阅源「${feed.title}」的失败状态已复位`, { url: feed.url, enabled: feed.enabled });
+          return this.feedView(feed);
         }
         case 'pull': {
           const feed = this.requireFeed(args[0]);

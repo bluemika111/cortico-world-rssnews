@@ -1,6 +1,6 @@
 {
   "name": "cortico-world-rssnews",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "type": "module",
   "description": "Cortico World: subscribe to RSS/Atom feeds, pull them on a per-feed schedule, and hand new items to Coo",
   "license": "MIT",
@@ -30,6 +30,7 @@
     "kind": "world",
     "api": 6,
     "displayName": "RSS News",
+    "icon": "icon.png",
     "webUiClient": "dist/webui.js",
     "locales": {
       "zh": {
@@ -47,6 +48,7 @@
   "files": [
     "src",
     "dist",
+    "icon.png",
     "README.md",
     "CHANGELOG.md",
     "describe.json"

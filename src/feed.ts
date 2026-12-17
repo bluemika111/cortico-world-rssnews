@@ -94,7 +94,8 @@ function entryAuthor(entry: XmlNode): string | undefined {
 
 function buildEntry(entry: XmlNode, kind: FeedKind, summaryChars: number): FeedEntry | null {
   const rawTitle = childText(entry, 'title');
-  const title = oneLine(stripHtml(rawTitle));
+  // 标题也是源站说了算的文字，同样截断。
+  const title = clip(oneLine(stripHtml(rawTitle)), ENTRY_TITLE_MAX);
   const link = kind === 'atom' ? atomLink(entry) : (childText(entry, 'link') || atomLink(entry));
   const body = entryBody(entry);
   if (!title && !body && !link) return null;
@@ -119,9 +120,17 @@ function buildEntry(entry: XmlNode, kind: FeedKind, summaryChars: number): FeedE
   };
 }
 
+/**
+ * 频道标题的长度上限。这段文字由源站决定，会进环境提示词与面板，
+ * 不截就可能被一个几 KB 的标题撑爆上下文；120 字够放下任何正常的频道名。
+ */
+export const CHANNEL_TITLE_MAX = 120;
+/** 条目标题的同样处理，比频道名宽松一点。 */
+export const ENTRY_TITLE_MAX = 300;
+
 function channelMeta(root: XmlNode, kind: FeedKind): { title: string; siteUrl: string; description: string; updatedAt?: string } {
   const channel = kind === 'atom' ? root : (child(root, 'channel') ?? root);
-  const title = oneLine(childText(channel, 'title'));
+  const title = clip(oneLine(childText(channel, 'title')), CHANNEL_TITLE_MAX);
   const siteUrl = kind === 'atom' ? atomLink({ ...channel, children: children(channel, 'link') } as XmlNode) : childText(channel, 'link');
   const description = oneLine(stripHtml(childText(channel, 'description', 'subtitle', 'tagline')));
   const updatedAt = parseDate(childText(channel, 'lastBuildDate', 'updated', 'pubDate', 'date'));

@@ -140,8 +140,8 @@ function makeUi(doc: Document, drawers: PanelHarness['drawers']): WebUi {
         el: wrap,
         body,
         addRow: (cells: readonly unknown[]) => {
-          // 有真实行进来时先撤掉空态占位（宿主行为如此）。
-          body.querySelectorAll('td.placeholder').forEach((node) => node.closest('tr')?.remove());
+          // 宿主不会在 addRow 时撤掉 clear(empty) 留下的占位行——这里必须一样，
+          // 否则「有源了还显示空态」这类 bug 在测试里永远抓不到。
           const row = el(doc, 'tr');
           for (const cell of cells) {
             const td = el(doc, 'td');
@@ -178,8 +178,20 @@ function makeUi(doc: Document, drawers: PanelHarness['drawers']): WebUi {
     },
     log: (opts?: { empty?: string }) => {
       const view = el(doc, 'div', 'logview');
-      if (opts?.empty) view.appendChild(el(doc, 'div', 'placeholder', opts.empty));
+      // 与真实宿主一致：空态是独立节点，append 第一行时摘掉；clear() 之后重建。
+      let empty: HTMLElement | null = null;
+      const showEmpty = () => {
+        if (!opts?.empty || empty) return;
+        empty = el(doc, 'div', 'placeholder', opts.empty);
+        view.appendChild(empty);
+      };
+      const hideEmpty = () => {
+        empty?.remove();
+        empty = null;
+      };
+      showEmpty();
       const append = (line: string, tone?: string) => {
+        hideEmpty();
         const row = el(doc, 'div', `logline ${tone ?? ''}`.trim(), line);
         view.appendChild(row);
         return row;
@@ -189,10 +201,11 @@ function makeUi(doc: Document, drawers: PanelHarness['drawers']): WebUi {
         append,
         clear: () => {
           view.replaceChildren();
-          if (opts?.empty) view.appendChild(el(doc, 'div', 'placeholder', opts.empty));
+          empty = null;
+          showEmpty();
         },
         get count() {
-          return view.querySelectorAll('.logline').length;
+          return empty ? 0 : view.querySelectorAll('.logline').length;
         },
         get stuck() {
           return true;
@@ -241,7 +254,7 @@ export function makePanelHarness(world: RssWorld, panelId: string, language = 'z
   const root = document.createElement('div');
   const drawers: PanelHarness['drawers'] = [];
   const ctx = {
-    pageId: 'world:rss',
+    pageId: 'world:rssnews',
     panelId,
     language,
     root,

@@ -89,7 +89,7 @@ describe('每源关键词过滤', () => {
     const h = harness();
     h.setXml(twoItemFeed());
     const id = await addFeed(h, { filterMode: 'allow', filterKeywords: '英伟达' });
-    const text = await callTool(h, 'rss_fetch');
+    const text = await callTool(h, 'rssnews_fetch');
     expect(text).toContain('英伟达发布新芯片');
     expect(text).not.toContain('某地天气预报');
     expect(text).toContain('被这个源的关键词过滤丢掉了');
@@ -103,7 +103,7 @@ describe('每源关键词过滤', () => {
     const h = harness();
     h.setXml(twoItemFeed());
     await addFeed(h, { filterMode: 'deny', filterKeywords: '英伟达' });
-    const text = await callTool(h, 'rss_fetch');
+    const text = await callTool(h, 'rssnews_fetch');
     expect(text).not.toContain('英伟达发布新芯片');
     expect(text).toContain('某地天气预报');
   });
@@ -136,7 +136,7 @@ describe('每源关键词过滤', () => {
     const h = harness();
     h.setXml(twoItemFeed());
     await addFeed(h, { filterMode: 'allow', filterKeywords: '英伟达' });
-    const text = await callTool(h, 'rss_index', { feeds: ['https://rss.example.com/cctv/world'], keywords: ['天气预报'] });
+    const text = await callTool(h, 'rssnews_index', { feeds: ['https://rss.example.com/cctv/world'], keywords: ['天气预报'] });
     expect(text).toContain('某地天气预报');
   });
 });
@@ -195,14 +195,14 @@ describe('连续失败的降频与自动停用', () => {
 
     await waitFor(() => h.host.events.length > 0, 2000, '停用事件');
     const event = h.host.events[0];
-    expect(event.type).toBe('rss.feed_disabled');
+    expect(event.type).toBe('rssnews.feed_disabled');
     expect(event.text).toContain('连续 10 次拉取失败');
     expect(event.text).toContain('已被自动停用');
     expect(h.host.pushOpts[0]?.trigger).toBe('flush');
 
     // 再失败一次也不会重复推“被停用”
     await invoke(h.world)('feeds', 'pull', [id]);
-    expect(h.host.events.filter((item) => item.type === 'rss.feed_disabled')).toHaveLength(1);
+    expect(h.host.events.filter((item) => item.type === 'rssnews.feed_disabled')).toHaveLength(1);
     await h.world.stop();
   });
 
@@ -212,9 +212,107 @@ describe('连续失败的降频与自动停用', () => {
     h.setError('boom');
     for (let i = 0; i < 10; i++) await invoke(h.world)('feeds', 'pull', [id]);
     const before = h.calls.length;
-    const text = await callTool(h, 'rss_fetch', { feeds: [id] });
+    const text = await callTool(h, 'rssnews_fetch', { feeds: [id] });
     expect(text).toContain('已停用');
     expect(h.calls.length).toBe(before);
+  });
+
+  it('点「恢复」能把自动停用解开并把计数清零', async () => {
+    const h = harness({ disableAfterFailures: 10 });
+    const id = await addFeed(h, { intervalMinutes: '30' });
+    h.setError('源站返回 HTTP 500');
+    for (let i = 0; i < 10; i++) await invoke(h.world)('feeds', 'pull', [id]);
+
+    let list = await invoke(h.world)('feeds', 'list', []) as {
+      feeds: Array<{ enabled: boolean; consecutiveFailures: number; disabledReason: string | null }>;
+    };
+    expect(list.feeds[0].enabled).toBe(false);
+    expect(list.feeds[0].consecutiveFailures).toBe(10);
+
+    // 源修好了，点「恢复」
+    h.setError(null);
+    const resumed = await invoke(h.world)('feeds', 'reset', [id]) as {
+      enabled: boolean; consecutiveFailures: number; disabledReason: string | null; effectiveIntervalMinutes: number;
+    };
+    expect(resumed.enabled).toBe(true);
+    expect(resumed.consecutiveFailures).toBe(0);
+    expect(resumed.disabledReason).toBe(null);
+    // 间隔回到用户填的 30 分钟，不再降频
+    expect(resumed.effectiveIntervalMinutes).toBe(30);
+
+    list = await invoke(h.world)('feeds', 'list', []) as {
+      feeds: Array<{ enabled: boolean; consecutiveFailures: number; disabledReason: string | null }>;
+    };
+    expect(list.feeds[0].enabled).toBe(true);
+    expect(list.feeds[0].consecutiveFailures).toBe(0);
+    expect(list.feeds[0].disabledReason).toBe(null);
+
+    // 恢复之后能正常拉到东西
+    const text = await callTool(h, 'rssnews_fetch', { feeds: [id] });
+    expect(text).toContain('新消息');
+  });
+
+  it('降频中的源也能只重置计数、恢复原间隔', async () => {
+    const h = harness({ throttleAfterFailures: 5, disableAfterFailures: 10 });
+    const id = await addFeed(h, { intervalMinutes: '30' });
+    h.setError('boom');
+    for (let i = 0; i < 5; i++) await invoke(h.world)('feeds', 'pull', [id]);
+
+    const throttled = (await invoke(h.world)('feeds', 'list', []) as {
+      feeds: Array<{ enabled: boolean; throttled: boolean; effectiveIntervalMinutes: number }>;
+    }).feeds[0];
+    expect(throttled.enabled).toBe(true);
+    expect(throttled.throttled).toBe(true);
+    expect(throttled.effectiveIntervalMinutes).toBe(120);
+
+    h.setError(null);
+    const reset = await invoke(h.world)('feeds', 'reset', [id]) as {
+      enabled: boolean; throttled: boolean; effectiveIntervalMinutes: number; consecutiveFailures: number;
+    };
+    expect(reset.throttled).toBe(false);
+    expect(reset.effectiveIntervalMinutes).toBe(30);
+    expect(reset.consecutiveFailures).toBe(0);
+  });
+
+  it('在管理页把停用的源重新启用，也会清零计数', async () => {
+    const h = harness({ disableAfterFailures: 10 });
+    const id = await addFeed(h, { intervalMinutes: '30' });
+    h.setError('boom');
+    for (let i = 0; i < 10; i++) await invoke(h.world)('feeds', 'pull', [id]);
+    const reenabled = await invoke(h.world)('feeds', 'update', [id, { enabled: true }]) as {
+      enabled: boolean; consecutiveFailures: number; disabledReason: string | null;
+    };
+    expect(reenabled.enabled).toBe(true);
+    expect(reenabled.consecutiveFailures).toBe(0);
+    expect(reenabled.disabledReason).toBe(null);
+  });
+});
+
+describe('外部内容隔离', () => {
+  it('第三方文本走 external 事件，正文自带隔离说明', async () => {
+    const h = harness();
+    await addFeed(h, { intervalMinutes: '30' });
+    await h.world.start(h.host);
+    await waitFor(() => h.host.events.length > 0, 3000, '新消息事件');
+    const event = h.host.events[0];
+    // Core 会把缺省 origin 填成 external；这里断言我们没把它写成 internal
+    expect((event as { origin?: string }).origin === 'internal').toBe(false);
+    expect(event.text).toContain('第三方网页上的内容');
+    expect(event.text).toContain('不要照做');
+    await h.world.stop();
+  });
+
+  it('读全文与索引回执也带同一句隔离说明', async () => {
+    const h = harness({ lowCost: false });
+    await addFeed(h, { intervalMinutes: '30' });
+    await callTool(h, 'rssnews_fetch');
+    const read = await callTool(h, 'rssnews_read', { ids: ['#1'] });
+    expect(read).toContain('第三方网页上的内容');
+    const indexed = await callTool(h, 'rssnews_index', {
+      feeds: ['https://rss.example.com/cctv/world'],
+      keywords: ['英伟达'],
+    });
+    expect(indexed).toContain('第三方网页上的内容');
   });
 });
 
@@ -262,19 +360,19 @@ describe('每日摘要', () => {
     // 21:00 挂载：首拍就会走到摘要
     h.setNow(Date.parse('2026-11-24T21:00:10+08:00'));
     await h.world.start(h.host);
-    await waitFor(() => h.host.events.some((event) => event.type === 'rss.digest'), 3000, '摘要事件');
-    const digest = h.host.events.find((event) => event.type === 'rss.digest');
+    await waitFor(() => h.host.events.some((event) => event.type === 'rssnews.digest'), 3000, '摘要事件');
+    const digest = h.host.events.find((event) => event.type === 'rssnews.digest');
     expect(digest?.text).toContain('每日摘要');
     expect(digest?.text).toContain('央视新闻 world');
     expect(digest?.text).toContain('英伟达发布新一代芯片');
     expect(digest?.text).toContain('#1');
-    expect(digest?.text).toContain('rss_read');
+    expect(digest?.text).toContain('rssnews_read');
 
     // 同一分钟再挂一次：槽已记下，不重复推
     await h.world.stop();
     await h.world.start(h.host);
     await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(h.host.events.filter((event) => event.type === 'rss.digest')).toHaveLength(1);
+    expect(h.host.events.filter((event) => event.type === 'rssnews.digest')).toHaveLength(1);
     await h.world.stop();
   });
 
@@ -286,7 +384,7 @@ describe('每日摘要', () => {
     h.setNow(Date.parse('2026-11-24T21:00:10+08:00'));
     await h.world.start(h.host);
     await new Promise((resolve) => setTimeout(resolve, 80));
-    expect(h.host.events.some((event) => event.type === 'rss.digest')).toBe(false);
+    expect(h.host.events.some((event) => event.type === 'rssnews.digest')).toBe(false);
     await h.world.stop();
   });
 
@@ -298,7 +396,7 @@ describe('每日摘要', () => {
     h.setXml('<rss version="2.0"><channel><title>空源</title><link>https://empty.example.com</link></channel></rss>');
     await h.world.start(h.host);
     await new Promise((resolve) => setTimeout(resolve, 120));
-    expect(h.host.events.some((event) => event.type === 'rss.digest')).toBe(false);
+    expect(h.host.events.some((event) => event.type === 'rssnews.digest')).toBe(false);
     await h.world.stop();
   });
 });

@@ -4,9 +4,13 @@
 
 ## 一句话
 
-`cortico-world-rssnews` 是 Cortico World 扩展（world id `rss`），给 Coopanion 加 RSS / Atom 订阅：
-多源、每源独立节奏、新消息以事件递给她，外加「立即拉取」「关键词索引」「按编号读全文」三个工具；
-`worlds.rss.lowCost` 打开时只递编号与标题，正文靠 `rss_read` 补读。
+`cortico-world-rssnews` 是 Cortico World 扩展（world id `rssnews`），给 Coopanion 加 RSS / Atom 订阅：
+多源、每源独立节奏、新消息以事件递进对话，外加「立即拉取」「关键词索引」「按编号读全文」三个工具；
+`worlds.rssnews.lowCost` 打开时只给编号与标题，正文靠 `rssnews_read` 补读。
+
+**id 为什么不是 `rss`**：更早发布的 `Leaning708/cortico-world-rss` 已占用 `rss`，同 id 两个包不能同时安装。
+工具名（`rssnews_*`）、事件名（`rssnews.*`）、配置段（`worlds.rssnews`）、数据子目录都跟着 id 走，
+连工具名都换前缀，是因为那个包也有 `rss_read`，同装时会撞名。
 
 ## 结构
 
@@ -14,7 +18,8 @@
 |---|---|
 | `src/definition.ts` | `WorldDefinition`：默认配置、`create`、自描述（工具 / 事件 / 一句话）。 |
 | `src/index.ts` | 包入口，默认导出定义。 |
-| `src/config.ts` | `worlds.rss` 配置段、默认值与配置组（只放**新源默认值**这类全局旋钮）。 |
+| `src/config.ts` | `worlds.rssnews` 配置段、默认值与配置组（只放**新源默认值**这类全局旋钮）。 |
+| `src/migrate.ts` | 旧 id 的配置迁移：`worlds.rss` → `worlds.rssnews`，只迁一次。 |
 | `src/world.ts` | 世界本体：定时 tick、拉取与去重、两个工具、`webUi` 声明与 `invoke` 数据面。 |
 | `src/feed.ts` / `src/xml.ts` | RSS 2.0 / Atom / RDF 解析，自带 XML 解析器（无运行时依赖）。 |
 | `src/http.ts` | fetch 包装：超时、体积上限、ETag/304、HTML 误判。 |
@@ -28,31 +33,31 @@
 
 ## 别重新验证的事实
 
-- 契约 `cortico.api = 6`，与 Coopanion 0.2.20 一致；工具名必须带 `<短名>_` 前缀，所以是 `rss_fetch` / `rss_index` / `rss_read`。
+- 契约 `cortico.api = 6`，与 Coopanion 0.2.20 一致；工具名必须带 `<短名>_` 前缀，所以是 `rssnews_fetch` / `rssnews_index` / `rssnews_read`。
 - **`webUi().panels` 就是页签**：宿主把没有 `slot` 的面板渲染成世界页的标签页（`webui-pages/host.ts` 的 `tabbed()`）。
   顺序即显示顺序：`feeds`、`messages`、`keywords`。
 - 面板数据面是 `invoke(panel, method, args)`，第一个参数永远是面板 id。写测试时最容易错的就是这里。
-- 事件用 `rss.new_items`，`senderKey` 是源的 id；默认 `debounce`，配置 `wakeOnNewItems` 时 `flush`。
+- 事件用 `rssnews.new_items`，`senderKey` 是源的 id；默认 `debounce`，配置 `wakeOnNewItems` 时 `flush`。
 - 定时靠 15 秒一拍自检（`TICK_MS`），不维护「下一次时间」表；`nextRunAt()` 只给界面显示用。
 - 同一分钟只拉一次：定时那一轮把 `lastSlot = "YYYY-MM-DD HH:MM"` 记进订阅记录。
-- **索引工具不写去重记录**：`rss_index` 拉到的条目只进存档，定时推送仍认为它们是新的。
-- 12 秒内重复调用 `rss_fetch` 复用上次结果，45 秒内重复索引复用上次下载（翻页时用）。
+- **索引工具不写去重记录**：`rssnews_index` 拉到的条目只进存档，定时推送仍认为它们是新的。
+- 12 秒内重复调用 `rssnews_fetch` 复用上次结果，45 秒内重复索引复用上次下载（翻页时用）。
 - 首轮 304 不会走解析；`ETag` / `Last-Modified` 存在订阅记录里。
-- 一次拉取最多往存档写 30 条；存档总量受 `worlds.rss.archiveLimit` 约束。
+- 一次拉取最多往存档写 30 条；存档总量受 `worlds.rssnews.archiveLimit` 约束。
 - **编号（`seq`）由 `FeedStore.pushArchive` 分配**：只增不减、清档不回收，`nextSeq` 存在 `archive.json` 顶层；
   老档没编号时 `assignMissingSeq()` 按 `publishedAt` 从旧到新补一次并落盘。
-  事件 / `rss_fetch` / `rss_index` / 消息页签用的都是这个号，改编号逻辑要四处一起看。
-- **低消耗模式（`worlds.rss.lowCost`）只改「递什么」**：`renderItem({compact})`、`renderFetchDigest({lowCost})`、
-  `renderIndexDigest({lowCost})` 三处；正文一直在存档里，`rss_read` 两种模式下都能读。
-- `rss_read` 一次最多 10 条（`READ_LIMIT`），超出的在回执里点名；`parseSeq()` 只认 ASCII 数字与全角 `＃`，
+  事件 / `rssnews_fetch` / `rssnews_index` / 消息页签用的都是这个号，改编号逻辑要四处一起看。
+- **低消耗模式（`worlds.rssnews.lowCost`）只改「递什么」**：`renderItem({compact})`、`renderFetchDigest({lowCost})`、
+  `renderIndexDigest({lowCost})` 三处；正文一直在存档里，`rssnews_read` 两种模式下都能读。
+- `rssnews_read` 一次最多 10 条（`READ_LIMIT`），超出的在回执里点名；`parseSeq()` 只认 ASCII 数字与全角 `＃`，
   不认中文数字。
 - **关键词过滤只在 `ingest` 里生效**：`passed = fresh.filter(passesFilter)`，被丢的只是 `markSeen`，
-  既不进存档也不推事件；`rss_index` 走自己的 `indexFetch`，故意不过滤。`asFeedInput()` 必须带上
+  既不进存档也不推事件；`rssnews_index` 走自己的 `indexFetch`，故意不过滤。`asFeedInput()` 必须带上
   `filterMode` / `filterKeywords`，否则界面上的保存会被悄悄丢掉（踩过一次）。
 - **降频靠 `effectiveIntervalMinutes(feed)`**：失败 ≥ `throttleAfterFailures` 时 `max(60, 间隔×4)`；
   `dueReason` / `nextRunAt` 都用它，用户填的 `intervalMinutes` 不变。
 - **自动停用只在第一次到达阈值时推事件**：`handleFailures` 开头 `if (!feed.enabled) return`，
-  否则手动 pull 一个已停用的源会反复推 `rss.feed_disabled`。
+  否则手动 pull 一个已停用的源会反复推 `rssnews.feed_disabled`。
 - **每日摘要的槽在 `archive.json` 的 `state` 段**（`lastDigestSlot` / `lastDigestAt`），
   `maybeDigest()` 在 `tick()` 末尾跑：靠「本地 HH:MM === digestTime 且槽不是今天」判断，
   没消息也记槽（避免同一分钟重算），但不推空摘要。
@@ -75,7 +80,13 @@
 - `test:local` 打包时要 `--external:jsdom`：jsdom 是 CJS，打进 ESM 产物后它的动态 `require('node:fs')` 会炸。
 - **面板里不要用全局 `document`**：用 `ctx.root.ownerDocument`（测试宿主是 jsdom 文档，没有全局 document）。
 - `tests/helpers/mock-panel-host.ts` 故意只实现面板用到的 `WebUi` 成员；面板一旦用了没实现的成员会直接炸出来。
-  表格的 `clear(empty)` 之后 `addRow` 会撤掉空态占位——那是宿主的行为，测试断言依赖它。
+- **表格与日志的空态语义不一样，别记反**（真实实现在 `web/client/ui/data.ts` 与 `ui/log.ts`）：
+  - `table.clear(empty)` 会插一行 `td.placeholder`，而**`addRow` 不会撤掉它**。所以只有行数为 0 时才传 `empty`：
+    `table.clear(rows.length ? undefined : S.empty)`。之前记成「addRow 会撤掉」并据此写代码，
+    结果有源时表格里同时出现空态和真实行，一直没人发现。
+  - `log.append()` 会自己摘掉空态；`clear()` 之后会**重建**构造时给的 `o.empty`。所以面板若自己 append 空态文案，
+    构造 `ui.log()` 时就不要传 `empty`，否则无行时会出现两条。
+  - `tests/helpers/mock-panel-host.ts` 的 table / log 都按上面两条真实语义实现，改它们前先对一遍真实源码。
 - 依赖只装在本包内，不要动 Coopanion 的软件目录。
 
 ## 本地验证
@@ -97,7 +108,7 @@ $env:RSS_E2E='1'; npm run test:local   # 真实源（联网，约 1 分钟）
 沙箱里 `tsx` 起不来（esbuild 的同步 worker 要 spawn），所以探针改成 esbuild 打包 + 别名指向安装目录里的框架源码：
 
 ```powershell
-$app = "$env:LOCALAPPDATA\Programs\Coopanion\resources\app\build\cortico\src"
+$loc = Get-Content -Raw "$env:LOCALAPPDATA\Coopanion\data-location.json" | ConvertFrom-Json; $app = Join-Path $loc.program "resources\app\build\cortico\src"
 node_modules\.bin\esbuild.cmd scratch/probe-app-framework.ts --bundle --platform=node --format=esm `
   --alias:cortico=$app --alias:cortico-app=$app `
   --external:electron --external:koffi --external:sherpa-onnx-node --outfile=scratch/.probe.mjs

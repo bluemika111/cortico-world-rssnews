@@ -35,7 +35,11 @@ export interface FetchFeedTextResult {
   lastModified?: string;
 }
 
-export const RSS_USER_AGENT = 'Coopanion-RSS/0.1 (+https://github.com/Pal-AI-Lab/Cortico)';
+/**
+ * 发给源站的 User-Agent：写这个扩展自己的名字与仓库地址，
+ * 不冒用 Coopanion / Cortico / Pal AI Lab 的名义——源站看到的联系人是我们。
+ */
+export const RSS_USER_AGENT = 'cortico-world-rssnews/0.4.0 (+https://github.com/bluemika111/cortico-world-rssnews)';
 
 /** 只放行 http(s)：`file:`、`ftp:`、`data:` 一律拒绝。 */
 export function assertHttpUrl(raw: string): URL {

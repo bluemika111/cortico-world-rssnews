@@ -1,6 +1,6 @@
 /**
  * 每个源自己的关键词过滤：白名单只留命中的，黑名单丢掉命中的。
- * 只影响「递给她」的路径（定时事件与 rss_fetch）；`rss_index` 是她主动去翻，不受限制。
+ * 只影响「递给她」的路径（定时事件与 rssnews_fetch）；`rssnews_index` 是她主动去翻，不受限制。
  */
 import { oneLine } from './text.ts';
 import type { FeedFilterMode, FeedRecord } from './types.ts';

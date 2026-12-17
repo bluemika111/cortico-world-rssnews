@@ -1,6 +1,9 @@
 /**
  * 订阅源的落盘：`feeds.json`（订阅与去重记录）和 `archive.json`（给人看、也给索引工具翻的消息）。
  * 两个文件都小，写的时候先写临时文件再改名，避免断电留下半个 JSON。
+ *
+ * **放在自己的子目录里**：`dataDir` 是 Core 与所有 World 共用的，直接往根上写文件会和别的扩展撞名。
+ * 旧版本（0.4.x 及以前）把这两个文件写在 `dataDir` 根上，`migrateLegacyFiles()` 会把它们搬进来。
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -9,6 +12,8 @@ import { normalizeInterval, normalizeMaxNewItems, normalizeTimeout, parseSchedul
 import { normalizeFilter, parseFilterKeywords } from './filter.ts';
 import type { ArchiveEntry, FeedDefaults, FeedInput, FeedRecord } from './types.ts';
 
+/** 子目录名与 world id 一致，改 id 时这里跟着改。 */
+const DATA_SUBDIR = 'rssnews';
 const FEEDS_FILE = 'feeds.json';
 const ARCHIVE_FILE = 'archive.json';
 const FEEDS_VERSION = 1;
@@ -70,13 +75,46 @@ export class FeedStore {
   /** 跟着存档一起落盘的小状态（每日摘要已经推到哪一刻等）。 */
   private stateData: StoreState = {};
   private loaded = false;
+  /** 世界实例给的数据根目录（共用）；真正读写的是它下面的 `rssnews/`。 */
+  private readonly rootDir: string | null;
+  /** 本扩展自己的数据目录：`<dataDir>/rssnews`。 */
   private readonly dir: string | null;
 
   constructor(private readonly opts: FeedStoreOptions) {
-    this.dir = opts.dir;
+    this.rootDir = opts.dir;
+    this.dir = opts.dir ? join(opts.dir, DATA_SUBDIR) : null;
   }
 
   // ── 文件 ────────────────────────────────────────────────────────────
+
+  /**
+   * 把旧版本写在 `dataDir` 根上的 `feeds.json` / `archive.json` 搬进子目录。
+   * 只搬一次：目标已存在时不动，避免覆盖新数据。搬完写一条日志，方便排查。
+   */
+  private migrateLegacyFiles(): void {
+    if (!this.rootDir || !this.dir) return;
+    if (!existsSync(this.rootDir)) return;
+    let moved = 0;
+    for (const name of [FEEDS_FILE, ARCHIVE_FILE]) {
+      const legacy = join(this.rootDir, name);
+      const target = join(this.dir, name);
+      if (!existsSync(legacy) || existsSync(target)) continue;
+      try {
+        mkdirSync(this.dir, { recursive: true });
+        renameSync(legacy, target);
+        moved++;
+      } catch (error) {
+        // 跨盘或占用会失败；退回复制 + 删源，别让旧数据卡住升级。
+        try {
+          writeFileSync(target, readFileSync(legacy));
+          moved++;
+        } catch (copyError) {
+          this.opts.log?.warn(`迁移旧数据 ${name} 失败`, { error: String(copyError ?? error) });
+        }
+      }
+    }
+    if (moved) this.opts.log?.warn(`已把 ${moved} 个旧数据文件搬到 ${DATA_SUBDIR}/`);
+  }
 
   private pathOf(name: string): string | null {
     if (!this.dir) return null;
@@ -111,6 +149,8 @@ export class FeedStore {
   load(): void {
     if (this.loaded) return;
     this.loaded = true;
+    // 先搬旧位置的两个文件，再读自己的子目录。
+    this.migrateLegacyFiles();
     const feeds = this.readJson<{ version?: number; feeds?: FeedRecord[] }>(FEEDS_FILE);
     if (feeds?.feeds && Array.isArray(feeds.feeds)) {
       this.feeds = feeds.feeds
@@ -272,7 +312,14 @@ export class FeedStore {
       feed.url = url;
     }
     if (patch.title !== undefined) feed.title = String(patch.title).trim() || hostOf(feed.url);
+    // 从「停用」变「启用」= 人要它继续跑：连带清掉失败计数与停用记录，否则一启动就又被降频/停用。
+    const reenabling = patch.enabled === true && !feed.enabled;
     if (patch.enabled !== undefined) feed.enabled = !!patch.enabled;
+    if (reenabling) {
+      feed.consecutiveFailures = 0;
+      feed.disabledReason = undefined;
+      feed.disabledAt = undefined;
+    }
     if (patch.intervalMinutes !== undefined) feed.intervalMinutes = normalizeInterval(patch.intervalMinutes, feed.intervalMinutes);
     if (patch.scheduleTimes !== undefined) feed.scheduleTimes = parseScheduleTimes(patch.scheduleTimes);
     if (patch.timeoutMs !== undefined) feed.timeoutMs = normalizeTimeout(patch.timeoutMs, feed.timeoutMs);
@@ -297,6 +344,23 @@ export class FeedStore {
     if (patch.lastNewCount !== undefined) feed.lastNewCount = patch.lastNewCount;
     if ('lastError' in patch) feed.lastError = patch.lastError ?? undefined;
 
+    this.persistFeeds();
+    return feed;
+  }
+
+  /**
+   * 手动复位失败状态：清零连续失败、去掉降频与停用记录，可选同时重新启用。
+   * 人在管理页点「恢复」时走这里——这是把「降频/停用」撤销掉的唯一入口。
+   */
+  resetFailures(id: string, opts: { enable?: boolean } = {}): FeedRecord | undefined {
+    this.load();
+    const feed = this.feeds.find((item) => item.id === id);
+    if (!feed) return undefined;
+    feed.consecutiveFailures = 0;
+    feed.disabledReason = undefined;
+    feed.disabledAt = undefined;
+    feed.lastError = undefined;
+    if (opts.enable !== false) feed.enabled = true;
     this.persistFeeds();
     return feed;
   }

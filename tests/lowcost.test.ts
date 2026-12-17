@@ -1,5 +1,5 @@
 /**
- * 低消耗模式与 `rss_read`：只递编号、来源、时间、标题，正文靠编号补读。
+ * 低消耗模式与 `rssnews_read`：只递编号、来源、时间、标题，正文靠编号补读。
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -82,7 +82,7 @@ describe('低消耗模式', () => {
   it('立即拉取只给编号、时间、标题，不附正文与链接', async () => {
     const h = harness({ lowCost: true });
     await addFeed(h);
-    const text = await callTool(h, 'rss_fetch');
+    const text = await callTool(h, 'rssnews_fetch');
     expect(text).toContain('#1');
     expect(text).toContain('英伟达发布新一代芯片');
     expect(text).toContain('2026-11-24 15:57');
@@ -90,7 +90,7 @@ describe('低消耗模式', () => {
     expect(text).not.toContain('黄仁勋在发布会上介绍了新架构');
     expect(text).not.toContain('https://news.example.com/a1');
     expect(text).toContain('低消耗模式');
-    expect(text).toContain('rss_read');
+    expect(text).toContain('rssnews_read');
   });
 
   it('事件也只给编号与标题', async () => {
@@ -102,7 +102,7 @@ describe('低消耗模式', () => {
     expect(text).toContain('#1');
     expect(text).toContain('英伟达发布新一代芯片');
     expect(text).not.toContain('黄仁勋在发布会上介绍了新架构');
-    expect(text).toContain('rss_read');
+    expect(text).toContain('rssnews_read');
     await h.world.stop();
   });
 
@@ -120,17 +120,17 @@ describe('低消耗模式', () => {
   it('索引命中只给标题，同样带编号', async () => {
     const h = harness({ lowCost: true });
     await addFeed(h);
-    const text = await callTool(h, 'rss_index', { feeds: ['https://rss.example.com/cctv/world'], keywords: ['英伟达'] });
+    const text = await callTool(h, 'rssnews_index', { feeds: ['https://rss.example.com/cctv/world'], keywords: ['英伟达'] });
     expect(text).toContain('命中');
     expect(text).toContain('英伟达发布新一代芯片');
     expect(text).not.toContain('黄仁勋在发布会上介绍了新架构');
-    expect(text).toContain('rss_read');
+    expect(text).toContain('rssnews_read');
   });
 
   it('关掉低消耗时正文照旧给', async () => {
     const h = harness({ lowCost: false });
     await addFeed(h);
-    const text = await callTool(h, 'rss_fetch');
+    const text = await callTool(h, 'rssnews_fetch');
     expect(text).toContain('黄仁勋在发布会上介绍了新架构');
     expect(text).toContain('https://news.example.com/a1');
   });
@@ -139,7 +139,7 @@ describe('低消耗模式', () => {
     const h = harness({ lowCost: true });
     await addFeed(h);
     const vars = await h.world.envPromptVars();
-    expect(vars['rss.state']).toContain('低消耗模式开着');
+    expect(vars['rssnews.state']).toContain('低消耗模式开着');
   });
 });
 
@@ -147,11 +147,11 @@ describe('按编号读全文', () => {
   it('读到完整正文、来源、时间与链接', async () => {
     const h = harness({ lowCost: true });
     await addFeed(h);
-    const fetched = await callTool(h, 'rss_fetch');
+    const fetched = await callTool(h, 'rssnews_fetch');
     const tag = fetched.match(/#\d+/)?.[0] ?? '';
     expect(tag).not.toBe('');
 
-    const text = await callTool(h, 'rss_read', { ids: [tag] });
+    const text = await callTool(h, 'rssnews_read', { ids: [tag] });
     expect(text).toContain('读了 1 条');
     expect(text).toContain(tag);
     expect(text).toContain('英伟达发布新一代芯片');
@@ -163,8 +163,8 @@ describe('按编号读全文', () => {
   it('一次读多条，也可以只写数字', async () => {
     const h = harness();
     await addFeed(h);
-    await callTool(h, 'rss_fetch');
-    const text = await callTool(h, 'rss_read', { ids: ['1', 2, '#3'] });
+    await callTool(h, 'rssnews_fetch');
+    const text = await callTool(h, 'rssnews_read', { ids: ['1', 2, '#3'] });
     expect(text).toContain('读了 3 条');
     expect(text).toContain('英伟达发布新一代芯片');
     expect(text).toContain('韩国加码高考作弊举报悬赏');
@@ -174,8 +174,8 @@ describe('按编号读全文', () => {
   it('编号不存在时说明范围，不当作崩溃', async () => {
     const h = harness();
     await addFeed(h);
-    await callTool(h, 'rss_fetch');
-    const text = await callTool(h, 'rss_read', { ids: ['#999'] });
+    await callTool(h, 'rssnews_fetch');
+    const text = await callTool(h, 'rssnews_read', { ids: ['#999'] });
     expect(text).toContain('#999');
     expect(text).toContain('存档里');
     expect(text).toContain('#1');
@@ -184,8 +184,8 @@ describe('按编号读全文', () => {
   it('认不出的输入单独列出来', async () => {
     const h = harness();
     await addFeed(h);
-    await callTool(h, 'rss_fetch');
-    const text = await callTool(h, 'rss_read', { ids: ['第一条', '#1'] });
+    await callTool(h, 'rssnews_fetch');
+    const text = await callTool(h, 'rssnews_read', { ids: ['第一条', '#1'] });
     expect(text).toContain('读了 1 条');
     expect(text).toContain('认不出');
     expect(text).toContain('第一条');
@@ -193,16 +193,16 @@ describe('按编号读全文', () => {
 
   it('空存档与缺参数都有明确回执', async () => {
     const h = harness();
-    expect(await callTool(h, 'rss_read', { ids: ['#1'] })).toContain('存档现在是空的');
-    expect(await callTool(h, 'rss_read', {})).toContain('需要至少一个编号');
+    expect(await callTool(h, 'rssnews_read', { ids: ['#1'] })).toContain('存档现在是空的');
+    expect(await callTool(h, 'rssnews_read', {})).toContain('需要至少一个编号');
   });
 
   it('一次最多读 10 条，多的提示分两次', async () => {
     const h = harness();
     await addFeed(h);
-    await callTool(h, 'rss_fetch');
+    await callTool(h, 'rssnews_fetch');
     const ids = Array.from({ length: 12 }, (_, index) => `#${index + 1}`);
-    const text = await callTool(h, 'rss_read', { ids });
+    const text = await callTool(h, 'rssnews_read', { ids });
     expect(text).toContain('这次只要前 10 条');
     expect(text).toContain('没读');
   });
@@ -217,8 +217,8 @@ describe('按编号读全文', () => {
     </channel></rss>`;
     const h = harnessWith({ lowCost: true, maxBodyChars: 1200 }, xml);
     await addFeed(h);
-    await callTool(h, 'rss_fetch');
-    const text = await callTool(h, 'rss_read', { ids: ['#1'] });
+    await callTool(h, 'rssnews_fetch');
+    const text = await callTool(h, 'rssnews_read', { ids: ['#1'] });
     expect(text).toContain('很长的新闻');
     // 结尾那句在 1200 字之后，仍然要读到
     expect(text).toContain('结尾标记ABCXYZ');
@@ -227,11 +227,11 @@ describe('按编号读全文', () => {
   it('编号与拉取时展示的一致，跨拉取不变', async () => {
     const h = harness({ lowCost: true });
     await addFeed(h);
-    const first = await callTool(h, 'rss_fetch');
+    const first = await callTool(h, 'rssnews_fetch');
     const firstTags = [...first.matchAll(/#(\d+) ·/g)].map((match) => match[1]);
     expect(firstTags.length).toBeGreaterThan(0);
     // 再拉一次（没有新消息，给最近的几条）：编号还是那些
-    const again = await callTool(h, 'rss_fetch');
+    const again = await callTool(h, 'rssnews_fetch');
     const againTags = [...again.matchAll(/#(\d+) ·/g)].map((match) => match[1]);
     expect(againTags[0]).toBe(firstTags[0]);
   });

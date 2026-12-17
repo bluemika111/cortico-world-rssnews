@@ -20,6 +20,14 @@ interface FeedRow {
   lastFetchedText: string | null;
   lastError: string | null;
   lastNewCount: number;
+  /** 连续失败次数；> 0 时行内显示。 */
+  consecutiveFailures: number;
+  /** 被自动停用时记下的原因；有它就说明是「停用」而不是「降频」。 */
+  disabledReason: string | null;
+  /** 是否已降频（失败到阈值，间隔被拉长）。 */
+  throttled: boolean;
+  /** 实际生效的间隔（降频后比用户填的长）。 */
+  effectiveIntervalMinutes: number;
   nextRunText: string | null;
   messageCount: number;
 }
@@ -140,6 +148,14 @@ const zh = {
     itemUnit: '条',
     timeoutUnit: '秒',
     copyLink: '复制链接',
+    stateThrottled: '已降频',
+    stateDisabled: '已自动停用',
+    failuresHint: '连续失败 {n} 次',
+    throttledHint: '连续失败 {n} 次，拉取间隔已拉长到 {m} 分钟',
+    disabledHint: '停用原因',
+    resetFailures: '重置失败计数',
+    resume: '恢复拉取',
+    resetDone: '已复位：失败计数清零，恢复按原间隔拉取',
   },
   messages: {
     title: 'Rss/Atom 源的消息',
@@ -176,7 +192,7 @@ const zh = {
     placeholder: '英伟达, 芯片, 裁员',
     save: '保存',
     saved: '已保存',
-    hint: '关键词分别匹配标题、摘要与正文，不区分大小写；被过滤掉的消息记为已读、不进存档。rss_index 不受这里限制。',
+    hint: '关键词分别匹配标题、摘要与正文，不区分大小写；被过滤掉的消息记为已读、不进存档。rssnews_index 不受这里限制。',
     disabledSuffix: '（已停用）',
   },
 };
@@ -235,6 +251,14 @@ const en: typeof zh = {
     itemUnit: 'items',
     timeoutUnit: 's',
     copyLink: 'Copy link',
+    stateThrottled: 'Throttled',
+    stateDisabled: 'Auto-disabled',
+    failuresHint: '{n} failures in a row',
+    throttledHint: '{n} failures in a row; interval stretched to {m} minutes',
+    disabledHint: 'Disabled because',
+    resetFailures: 'Reset failures',
+    resume: 'Resume pulling',
+    resetDone: 'Reset: failure count cleared, back to the normal interval',
   },
   messages: {
     title: 'Feed messages',
@@ -271,7 +295,7 @@ const en: typeof zh = {
     placeholder: 'nvidia, chip, layoffs',
     save: 'Save',
     saved: 'Saved',
-    hint: 'Keywords match title, summary and body, case-insensitively. Filtered items are marked as read and never archived. rss_index is not affected.',
+    hint: 'Keywords match title, summary and body, case-insensitively. Filtered items are marked as read and never archived. rssnews_index is not affected.',
     disabledSuffix: ' (disabled)',
   },
 };
@@ -391,7 +415,8 @@ const feedsPanel: WebUiPanel = {
 
     const render = (state: FeedsState) => {
       lastState = state;
-      table.clear(S.empty);
+      // 有行时不能传空态：宿主的 clear(empty) 会插一行占位，而 addRow 不会自动撤掉它。
+      table.clear(state.feeds.length ? undefined : S.empty);
       if (!editing) resetForm();
 
       for (const feed of state.feeds) {
@@ -402,6 +427,17 @@ const feedsPanel: WebUiPanel = {
         if (errorPill) {
           const err = ui.h('div', 'msgline bad', feed.lastError ?? '');
           titleCell.append(err);
+        }
+        // 失败状态说清楚：现在是降频还是已被停用，各是什么后果。
+        if (feed.disabledReason) {
+          titleCell.append(ui.pill(S.stateDisabled, 'off'));
+          titleCell.append(sub(`${S.disabledHint}：${feed.disabledReason}`));
+        } else if (feed.throttled) {
+          titleCell.append(ui.pill(S.stateThrottled, 'plain'));
+          titleCell.append(sub(S.throttledHint.replace('{n}', String(feed.consecutiveFailures))
+            .replace('{m}', String(feed.effectiveIntervalMinutes))));
+        } else if (feed.consecutiveFailures > 0) {
+          titleCell.append(sub(`${S.failuresHint.replace('{n}', String(feed.consecutiveFailures))}`));
         }
 
         const limitCell = ui.h('div');
@@ -456,7 +492,17 @@ const feedsPanel: WebUiPanel = {
           });
         })(), { signal: ctx.signal });
 
-        actions.append(edit, pull, toggle, remove);
+        actions.append(edit, pull);
+        // 有失败计数才出现「恢复」：它把降频撤销、把自动停用解开（并重新启用）。
+        if (feed.consecutiveFailures > 0 || feed.disabledReason) {
+          const reset = ui.button(feed.disabledReason ? S.resume : S.resetFailures, { size: 'sm', variant: 'primary' });
+          reset.addEventListener('click', () => void attempt(formNote, () => ctx.invoke('reset', [feed.id]), () => {
+            void load();
+            return S.resetDone;
+          }), { signal: ctx.signal });
+          actions.append(reset);
+        }
+        actions.append(toggle, remove);
         table.addRow([
           { el: titleCell },
           { text: feed.scheduleText },
@@ -530,7 +576,8 @@ const messagesPanel: WebUiPanel = {
     // 面板只碰自己的根节点；不依赖全局 document（宿主可能在不同文档里挂它）。
     const doc = (root.ownerDocument ?? globalThis.document) as Document;
 
-    const list = ui.log({ variant: 'conversation', maxHeight: 'calc(100vh - 300px)', empty: S.empty });
+    // 不在构造时给 empty：clear() 会自动重建它，跟面板自己 append 的那条撞成两条。
+    const list = ui.log({ variant: 'conversation', maxHeight: 'calc(100vh - 300px)' });
     const prev = ui.button(S.prev, { size: 'sm' });
     const next = ui.button(S.next, { size: 'sm' });
     const pageLabel = ui.msgline('');
@@ -667,7 +714,8 @@ const keywordsPanel: WebUiPanel = {
     };
 
     const render = (state: KeywordsState) => {
-      table.clear(S.empty);
+      // 同上：有源时不传空态，否则占位行会和真实行一起留在表里。
+      table.clear(state.feeds.length ? undefined : S.empty);
       for (const feed of state.feeds) {
         const summaryLine = sub(`${feed.summary}${feed.enabled ? '' : S.disabledSuffix}`);
         const titleCell = ui.h('div');

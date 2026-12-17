@@ -61,8 +61,8 @@ suite('真实源', () => {
       }]) as { id: string };
       expect(feed.id.length).toBeGreaterThan(0);
 
-      const fetched = await toolText(world, 'rss_fetch');
-      console.log(`[e2e] rss_fetch:\n${fetched.slice(0, 700)}`);
+      const fetched = await toolText(world, 'rssnews_fetch');
+      console.log(`[e2e] rssnews_fetch:\n${fetched.slice(0, 700)}`);
       expect(fetched).toContain('新消息共');
 
       // 关键词从这次拉到的条目里取，换个源也照样成立。
@@ -71,11 +71,11 @@ suite('真实源', () => {
       expect(keyword.length).toBeGreaterThan(0);
       console.log(`[e2e] 用「${keyword}」做索引`);
 
-      const indexed = await toolText(world, 'rss_index', { feeds: [FEED_URL], keywords: [keyword] });
-      console.log(`[e2e] rss_index:\n${indexed.slice(0, 900)}`);
+      const indexed = await toolText(world, 'rssnews_index', { feeds: [FEED_URL], keywords: [keyword] });
+      console.log(`[e2e] rssnews_index:\n${indexed.slice(0, 900)}`);
       expect(indexed).toContain('命中');
 
-      const page2 = await toolText(world, 'rss_index', { feeds: [FEED_URL], keywords: [keyword], page: 2 });
+      const page2 = await toolText(world, 'rssnews_index', { feeds: [FEED_URL], keywords: [keyword], page: 2 });
       expect(page2).toContain('页');
     } finally {
       rmSync(dir, { recursive: true, force: true });

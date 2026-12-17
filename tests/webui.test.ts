@@ -110,6 +110,23 @@ describe('管理页签', () => {
 
     await waitFor(() => (host.root.textContent ?? '').includes('added.example.com'), 2000, '新源出现在表格里');
     expect((host.root.textContent ?? '')).toContain('已添加');
+    // 回归：有源了就不该再留着空态那一行（宿主不会在 addRow 时自动撤掉它）
+    expect(host.root.textContent).not.toContain('还没有订阅源');
+    expect(host.root.querySelectorAll('td.placeholder').length).toBe(0);
+  });
+
+  it('有源时不显示空态，删光之后才显示', async () => {
+    const { world } = makeWorld();
+    await addFeed(world, { url: 'https://one.example.com/feed' });
+    const impl = await panels();
+    const host = makePanelHarness(world, 'feeds');
+    host.setConfirm(true);
+    await impl.feeds.mount(host.ctx);
+    expect(host.root.textContent).not.toContain('还没有订阅源');
+
+    clickText(host.root, '删除');
+    await waitFor(() => (host.root.textContent ?? '').includes('还没有订阅源'), 2000, '表空了才出现空态');
+    expect(host.root.querySelectorAll('td.placeholder').length).toBe(1);
   });
 
   it('点「立即拉取」走网络并把结果写在表单下面', async () => {
@@ -134,6 +151,32 @@ describe('管理页签', () => {
     clickText(host.root, '删除');
     await waitFor(() => (host.root.textContent ?? '').includes('还没有订阅源'), 2000, '表格空态');
     expect((host.root.textContent ?? '')).toContain('已删除');
+  });
+
+  it('被自动停用的源显示原因和「恢复拉取」，点了就复位', async () => {
+    const { world } = makeWorld();
+    const id = await addFeed(world, { url: 'https://broken.example.com/feed' });
+    // 直接把源打成「自动停用」状态，省得在 UI 测试里失败十次
+    const store = (world as unknown as { store: { update(id: string, patch: Record<string, unknown>): unknown } }).store;
+    store.update(id, {
+      enabled: false,
+      consecutiveFailures: 10,
+      disabledReason: '连续 10 次拉取失败：源站返回 HTTP 502',
+      disabledAt: '2026-11-24T08:00:00.000Z',
+    });
+
+    const impl = await panels();
+    const host = makePanelHarness(world, 'feeds');
+    await impl.feeds.mount(host.ctx);
+    const text = host.root.textContent ?? '';
+    expect(text).toContain('已自动停用');
+    expect(text).toContain('HTTP 502');
+    expect(buttonsIn(host.root).map((b) => b.textContent)).toContain('恢复拉取');
+
+    clickText(host.root, '恢复拉取');
+    await waitFor(() => !(host.root.textContent ?? '').includes('已自动停用'), 2000, '停用标记消失');
+    expect(host.root.textContent).toContain('已复位');
+    expect(host.root.textContent).not.toContain('HTTP 502');
   });
 
   it('点「编辑」把这一行填进表单，保存后改掉设置', async () => {
@@ -181,6 +224,8 @@ describe('消息页签', () => {
     expect(text).toContain('4 条');
     // 消息行带编号，和模型手里的是同一个
     expect(text).toContain('#1');
+    // 有消息时不该出现空态
+    expect(text).not.toContain('还没有消息');
 
     const query = host.root.querySelector('input[type="search"]') as HTMLInputElement;
     query.value = '韩国';
@@ -207,6 +252,26 @@ describe('消息页签', () => {
     expect(pager).toContain('下一页');
     expect(host.root.textContent).toContain('第 1/1 页');
   });
+
+  it('没有消息时只出现一条空态，搜索无结果时换成另一句', async () => {
+    const { world } = makeWorld();
+    await addFeed(world, { url: 'https://empty.example.com/feed' });
+    const impl = await panels();
+    const host = makePanelHarness(world, 'messages');
+    await impl.messages.mount(host.ctx);
+
+    const count = (haystack: string, needle: string) => haystack.split(needle).length - 1;
+    // 构造时不给 empty，clear() 也就不会自己重建一条，面板 append 的那条是唯一的
+    expect(count(host.root.textContent ?? '', '还没有消息')).toBe(1);
+
+    const query = host.root.querySelector('input[type="search"]') as HTMLInputElement;
+    query.value = '找不到的词';
+    fire(query, 'input');
+    await waitFor(() => (host.root.textContent ?? '').includes('没有匹配的消息'), 2000, '搜索空态');
+    const text = host.root.textContent ?? '';
+    expect(count(text, '没有匹配的消息')).toBe(1);
+    expect(text).not.toContain('还没有消息');
+  });
 });
 
 describe('关键词设置页签', () => {
@@ -218,6 +283,17 @@ describe('关键词设置页签', () => {
     await impl.keywords.mount(host.ctx);
     expect(host.root.textContent).toContain('关键词源');
     expect(host.root.textContent).toContain('不过滤');
+    // 回归：有源时不该同时显示「还没有订阅源」
+    expect(host.root.textContent).not.toContain('还没有订阅源');
+    expect(host.root.querySelectorAll('td.placeholder').length).toBe(0);
+  });
+
+  it('一个源都没有时显示空态', async () => {
+    const { world } = makeWorld();
+    const impl = await panels();
+    const host = makePanelHarness(world, 'keywords');
+    await impl.keywords.mount(host.ctx);
+    expect(host.root.textContent).toContain('还没有订阅源');
   });
 
   it('选黑名单、填词、保存后这一行跟着变', async () => {

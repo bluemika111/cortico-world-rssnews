@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { childText, parseXml, rootElement } from '../src/xml.ts';
-import { FeedFormatError, parseDate, parseFeed } from '../src/feed.ts';
+import { CHANNEL_TITLE_MAX, ENTRY_TITLE_MAX, FeedFormatError, parseDate, parseFeed } from '../src/feed.ts';
 import { stripHtml } from '../src/text.ts';
 import { ATOM_SAMPLE, RDF_SAMPLE, RSS_SAMPLE } from './helpers/samples.ts';
 
@@ -107,6 +107,18 @@ describe('边界', () => {
   it('空源解析成功但没有条目', () => {
     const feed = parseFeed('<rss><channel><title>空</title></channel></rss>');
     expect(feed.entries).toHaveLength(0);
+  });
+
+  it('源站给的频道标题与条目标题都有长度上限', () => {
+    const longChannel = '长'.repeat(5000);
+    const longTitle = '标'.repeat(5000);
+    const feed = parseFeed(`<rss><channel><title>${longChannel}</title>
+      <item><title>${longTitle}</title><guid>g1</guid><description>x</description></item>
+    </channel></rss>`);
+    expect(feed.title.length).toBeLessThanOrEqual(CHANNEL_TITLE_MAX + 1);
+    expect(feed.title.endsWith('…')).toBe(true);
+    expect(feed.entries[0].title.length).toBeLessThanOrEqual(ENTRY_TITLE_MAX + 1);
+    expect(feed.entries[0].title.endsWith('…')).toBe(true);
   });
 
   it('时间两种写法都认，认不出来返回 undefined', () => {

@@ -7,6 +7,7 @@ import '../tests/feed.test.ts';
 import '../tests/schedule.test.ts';
 import '../tests/search.test.ts';
 import '../tests/store.test.ts';
+import '../tests/migrate.test.ts';
 import '../tests/world.test.ts';
 import '../tests/lowcost.test.ts';
 import '../tests/advanced.test.ts';
